@@ -15,6 +15,7 @@ cargo-reclaim finds Cargo target directories under each root. It reports their m
 - Reports `build.build-dir = "{workspace-root}/{workspace-path-hash}"` as unsupported. The template is never used as a write target.
 
 Pass `--ignore <path>` to report a path as ignored. Pass `--skip <path>` to prune a path and its descendants from the scan.
+A skipped path inside a directory that would be deleted whole, such as an incremental cache, keeps that whole directory out of the plan.
 Pass `--follow-symlinks` or `--cross-filesystems` to widen the scan.
 
 ## Partial artifact cleanup

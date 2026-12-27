@@ -10,7 +10,7 @@ use crate::model::{ArtifactClass, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 
 use super::foundation::{
-    InventoryOptions, is_configured_skipped,
+    InventoryOptions, is_configured_skipped, overlaps_configured_skip,
     planner_candidate_from_target_relative_path_with_context, target_context_from_evidence,
 };
 
@@ -101,9 +101,16 @@ fn collect_child_candidates(
         symlink_metadata
     };
 
+    // A directory candidate is deleted whole. A configured skip inside it would
+    // be deleted with it, so such a directory is not offered at all.
+    let holds_configured_skip = metadata.is_dir() && overlaps_configured_skip(&full_path, options);
+
     let artifact_class = classify_target_relative_path(&child_path);
     if !options.deep_target_scan && metadata.is_dir() && should_emit_shallow_candidate(&child_path)
     {
+        if holds_configured_skip {
+            return Ok(());
+        }
         candidates.push(classified_candidate(
             target_root,
             child_path,
@@ -117,6 +124,9 @@ fn collect_child_candidates(
     if metadata.is_file()
         || (artifact_class != ArtifactClass::Unknown && artifact_class != ArtifactClass::Deps)
     {
+        if holds_configured_skip {
+            return Ok(());
+        }
         candidates.push(classified_candidate(
             target_root,
             child_path,
@@ -158,7 +168,7 @@ fn collect_child_candidates(
             }
         }
 
-        if candidates.len() == candidate_count_before {
+        if candidates.len() == candidate_count_before && !holds_configured_skip {
             candidates.push(planner_candidate_from_target_relative_path_with_context(
                 target_root,
                 child_path,

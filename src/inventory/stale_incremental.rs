@@ -9,7 +9,7 @@ use crate::error::{ReclaimError, ReclaimResult};
 use crate::model::{ArtifactClass, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 
-use super::foundation::{InventoryOptions, is_configured_skipped};
+use super::foundation::{InventoryOptions, is_configured_skipped, overlaps_configured_skip};
 use super::snapshot_target_relative_path;
 
 pub(crate) fn append_stale_incremental_candidates(
@@ -160,7 +160,8 @@ fn stale_session_paths_from_incremental_dir(
         };
         let unit_path = incremental_dir.join(unit_name);
         let full_unit_path = target_root.join(&unit_path);
-        if is_configured_skipped(&full_unit_path, options)
+        // A stale unit is deleted whole, so a skip inside it keeps all of it.
+        if overlaps_configured_skip(&full_unit_path, options)
             || !is_directory(&full_unit_path, options)?
         {
             continue;
@@ -279,7 +280,7 @@ fn stale_sessions_from_unit_dir(
 
         let session_path = unit_path.join(file_name);
         let full_session_path = target_root.join(&session_path);
-        if is_configured_skipped(&full_session_path, options) {
+        if overlaps_configured_skip(&full_session_path, options) {
             continue;
         }
         if !is_directory(&full_session_path, options)? {

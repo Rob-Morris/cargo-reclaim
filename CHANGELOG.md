@@ -28,6 +28,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 ### Fixed
 
+- A `--skip` path (or config `skip`) inside a directory that is deleted whole is now honored under `balanced`, `aggressive`, `sweep` and `custom`. The directory was planned and deleted together with the skipped path. A directory candidate that holds a skipped path is no longer offered, whether it is an incremental cache, `.fingerprint`, build-script output, a stale incremental session or unit, or a hash-grouped intermediate directory.
+
 - One target that cannot be read no longer stops a whole plan. A read error while inventorying a target is recorded as a `read_error` skipped path, and the other targets are planned. A symlink inside an incremental cache is measured as the link instead of failing the plan. A path that vanishes between planning and saving no longer fails the save: its entry is saved without a fingerprint, which apply refuses.
 
 - State retention removes temporary plan files left by interrupted writes. They were never cleaned up, and each could be as large as a whole plan.

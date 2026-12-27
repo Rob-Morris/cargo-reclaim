@@ -630,6 +630,89 @@ fn no_policy_deletes_temporary_directories_or_their_contents() -> Result<(), Box
     Ok(())
 }
 
+// A directory candidate is deleted whole, so a skip anywhere inside it must keep
+// the directory out of the plan under every policy and scan depth.
+#[test]
+fn a_skip_inside_a_directory_candidate_protects_the_whole_directory() -> Result<(), Box<dyn Error>>
+{
+    let hash = "0123456789abcdef";
+    for policy in [
+        PolicyKind::Balanced,
+        PolicyKind::Aggressive,
+        PolicyKind::Sweep,
+        PolicyKind::Custom,
+    ] {
+        for deep_target_scan in [false, true] {
+            let temp = TestTemp::new("integration_skip_inside_directory")?;
+            write_manifest(temp.path())?;
+            let debug = temp.path().join("target/debug");
+            // Candidates that are directories: a cache, fingerprints, build-script
+            // output, and a hash-matched intermediate directory.
+            let directories = [
+                debug.join("incremental"),
+                debug.join(".fingerprint"),
+                debug.join("build/script-0123456789abcdef"),
+                debug.join(format!("native/sample-{hash}")),
+            ];
+            for directory in &directories {
+                fs::create_dir_all(directory.join("nested"))?;
+                fs::write(directory.join("nested/keep"), b"keep")?;
+                fs::write(directory.join("other"), b"other")?;
+            }
+            fs::create_dir_all(debug.join(format!(".fingerprint/sample-{hash}")))?;
+            fs::write(
+                debug.join(format!(".fingerprint/sample-{hash}/fingerprint.json")),
+                br#"{"rustc":1}"#,
+            )?;
+            let inventory = InventoryOptions {
+                deep_target_scan,
+                ..InventoryOptions::default()
+            };
+
+            let unskipped = build_plan_from_roots(
+                [temp.path()],
+                policy,
+                &ScannerOptions::default(),
+                &inventory,
+            )?;
+            for directory in &directories {
+                assert_eq!(
+                    entry_for(&unskipped, directory.clone())?.action,
+                    PlanAction::Delete,
+                    "{policy:?} deep={deep_target_scan}: {} is a delete candidate without a skip",
+                    directory.display()
+                );
+            }
+
+            let skips = directories
+                .iter()
+                .map(|directory| directory.join("nested/keep"))
+                .collect::<Vec<_>>();
+            let plan = build_plan_from_roots(
+                [temp.path()],
+                policy,
+                &ScannerOptions {
+                    skipped_paths: skips.clone(),
+                    ..ScannerOptions::default()
+                },
+                &inventory,
+            )?;
+
+            for entry in &plan.entries {
+                assert!(
+                    !skips
+                        .iter()
+                        .any(|skip| skip.starts_with(&entry.snapshot.path)),
+                    "{policy:?} deep={deep_target_scan}: {} holds a skipped path and is planned as {:?}",
+                    entry.snapshot.path.display(),
+                    entry.action
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn scanner_skips_are_carried_as_plan_diagnostics() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("integration_scan_skip_diagnostics")?;

@@ -10,7 +10,7 @@ use crate::model::{ArtifactClass, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 use crate::policy::PolicyKind;
 
-use super::foundation::{InventoryOptions, is_configured_skipped};
+use super::foundation::{InventoryOptions, is_configured_skipped, overlaps_configured_skip};
 use super::snapshot_target_relative_path;
 
 pub(crate) fn append_fingerprint_group_candidates(
@@ -196,7 +196,10 @@ fn collect_hash_matched_paths(
         symlink_metadata
     };
 
-    if is_hash_matched_intermediate(&child_path, metadata.is_file(), hashes) {
+    // A matched directory is deleted whole, so a skip inside it keeps all of it.
+    if is_hash_matched_intermediate(&child_path, metadata.is_file(), hashes)
+        && !(metadata.is_dir() && overlaps_configured_skip(&full_path, options))
+    {
         matched_paths.push(child_path.clone());
     }
 

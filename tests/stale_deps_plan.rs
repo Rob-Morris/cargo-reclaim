@@ -392,6 +392,67 @@ fn stale_incremental_deletes_older_unit_variant_and_keeps_newest() -> Result<(),
     Ok(())
 }
 
+// A stale session or unit is deleted whole, so a skip inside it keeps all of it.
+#[test]
+fn stale_incremental_keeps_a_session_or_unit_that_holds_a_configured_skip()
+-> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("stale_incremental_skip_inside")?;
+    write_manifest(temp.path())?;
+    write_incremental_session(temp.path(), "debug", "sample-1abc", "s-old")?;
+    write_incremental_session(temp.path(), "debug", "other-1abc", "s-only")?;
+    sleep_for_mtime_tick();
+    write_incremental_session(temp.path(), "debug", "sample-1abc", "s-new")?;
+    write_incremental_session(temp.path(), "debug", "other-2def", "s-only")?;
+    let incremental = temp.path().join("target/debug/incremental");
+    let old_session = incremental.join("sample-1abc/s-old");
+    let old_unit = incremental.join("other-1abc");
+    let inventory = InventoryOptions {
+        deep_directory_measurement: true,
+        ..InventoryOptions::default()
+    };
+
+    let unskipped = build_plan_from_roots(
+        [temp.path()],
+        PolicyKind::Balanced,
+        &ScannerOptions::default(),
+        &inventory,
+    )?;
+    assert_eq!(
+        entry_for(&unskipped, old_session.clone())?.action,
+        PlanAction::Delete
+    );
+    assert_eq!(
+        entry_for(&unskipped, old_unit.clone())?.action,
+        PlanAction::Delete
+    );
+
+    let skips = vec![
+        old_session.join("dep-graph.bin"),
+        old_unit.join("s-only/dep-graph.bin"),
+    ];
+    let plan = build_plan_from_roots(
+        [temp.path()],
+        PolicyKind::Balanced,
+        &ScannerOptions {
+            skipped_paths: skips.clone(),
+            ..ScannerOptions::default()
+        },
+        &inventory,
+    )?;
+
+    for entry in &plan.entries {
+        assert!(
+            !skips
+                .iter()
+                .any(|skip| skip.starts_with(&entry.snapshot.path)),
+            "{} holds a skipped path and is planned as {:?}",
+            entry.snapshot.path.display(),
+            entry.action
+        );
+    }
+    Ok(())
+}
+
 // A fresh write anywhere in the target signals an active build, so an older
 // incremental session is protected rather than deleted — the same target-level
 // recency guard that keeps stale deps safe mid-build. The cold-target

@@ -15,7 +15,58 @@ use super::revalidate::revalidate_entry;
 
 /// Saved file snapshots cannot show that a different artifact in the same target
 /// was written after planning. Refresh target activity before applying the plan.
-pub(super) struct ApplyActivity {
+///
+/// The refresh scans every root and lists processes, and a plan of superseded
+/// object sets alone never asks for it, so it runs when the first entry needs it.
+/// That is still before any Cargo lock is taken.
+pub(super) struct ApplyActivity<'a> {
+    document: &'a PersistedPlan,
+    now: SystemTime,
+    observed: Option<TargetActivity>,
+}
+
+impl<'a> ApplyActivity<'a> {
+    pub(super) fn new(document: &'a PersistedPlan, now: SystemTime) -> Self {
+        Self {
+            document,
+            now,
+            observed: None,
+        }
+    }
+
+    pub(super) fn revalidate(&mut self, entry: &PersistedPlanEntry) -> ApplyEntryResult {
+        let result = revalidate_entry(entry);
+        // Superseded object sets are exempt for the reasons given where the
+        // planner decides them; their apply path takes the Cargo lock instead.
+        if result.status != ApplyEntryStatus::WouldDelete
+            || entry.artifact_class == super::superseded::ARTIFACT_CLASS
+        {
+            return result;
+        }
+        self.activity_skip(entry).unwrap_or(result)
+    }
+
+    /// The skip result for an entry whose target became active after planning.
+    pub(super) fn activity_skip(&mut self, entry: &PersistedPlanEntry) -> Option<ApplyEntryResult> {
+        let observed = self.observed.get_or_insert_with(|| {
+            TargetActivity::with_provider(
+                self.document,
+                self.now,
+                &platform_active_observation_provider(),
+            )
+        });
+        let reason = observed.skip_reason(Path::new(&entry.snapshot.path))?;
+        Some(ApplyEntryResult::new(
+            entry.snapshot.path.clone(),
+            entry.action.clone(),
+            ApplyEntryStatus::SkipStalePlan,
+            entry.snapshot.size_bytes,
+            format!("skip_stale_plan: {reason}"),
+        ))
+    }
+}
+
+struct TargetActivity {
     contexts: Vec<TargetContext>,
     observation: ActiveObservation,
     window: Option<Duration>,
@@ -25,11 +76,7 @@ pub(super) struct ApplyActivity {
     checked: HashMap<PathBuf, Option<String>>,
 }
 
-impl ApplyActivity {
-    pub(super) fn new(document: &PersistedPlan, now: SystemTime) -> Self {
-        Self::with_provider(document, now, &platform_active_observation_provider())
-    }
-
+impl TargetActivity {
     fn with_provider(
         document: &PersistedPlan,
         now: SystemTime,
@@ -100,30 +147,6 @@ impl ApplyActivity {
         }
     }
 
-    pub(super) fn revalidate(&mut self, entry: &PersistedPlanEntry) -> ApplyEntryResult {
-        let result = revalidate_entry(entry);
-        // Superseded object sets are exempt for the reasons given where the
-        // planner decides them; their apply path takes the Cargo lock instead.
-        if result.status != ApplyEntryStatus::WouldDelete
-            || entry.artifact_class == super::superseded::ARTIFACT_CLASS
-        {
-            return result;
-        }
-        self.activity_skip(entry).unwrap_or(result)
-    }
-
-    /// The skip result for an entry whose target became active after planning.
-    pub(super) fn activity_skip(&mut self, entry: &PersistedPlanEntry) -> Option<ApplyEntryResult> {
-        let reason = self.skip_reason(Path::new(&entry.snapshot.path))?;
-        Some(ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            ApplyEntryStatus::SkipStalePlan,
-            entry.snapshot.size_bytes,
-            format!("skip_stale_plan: {reason}"),
-        ))
-    }
-
     fn skip_reason(&mut self, path: &Path) -> Option<String> {
         if let Some(error) = &self.error {
             return Some(error.clone());
@@ -183,9 +206,9 @@ mod tests {
     use super::*;
     use crate::planner::{CargoTool, ObservedCargoProcess};
 
-    fn guard(observation: ActiveObservation) -> ApplyActivity {
+    fn guard(observation: ActiveObservation) -> TargetActivity {
         let root = std::env::temp_dir().join("reclaim-activity-unit");
-        ApplyActivity {
+        TargetActivity {
             contexts: vec![TargetContext::new(root.join("target")).with_project_root(&root)],
             observation,
             window: None,
@@ -263,12 +286,100 @@ mod tests {
         )
         .unwrap();
         let provider = CargoInProject(std::path::absolute(&fixture.0).unwrap());
-        let mut activity = ApplyActivity::with_provider(&document, now, &provider);
+        let mut activity = TargetActivity::with_provider(&document, now, &provider);
         assert!(
             activity
                 .skip_reason(&fixture.0.join("target/debug/deps/old.rlib"))
                 .is_some()
         );
+    }
+
+    // Scanning the roots is the slow part of an apply. A plan that holds only
+    // superseded objects and preserved entries must not pay for it.
+    #[test]
+    fn target_activity_is_observed_only_when_an_entry_needs_it() {
+        use crate::{
+            ArtifactClass, InventoryOptions, PathKind, PathSnapshot, Plan, PlanAction,
+            PlanCommandKind, PlanEntry, PlanInput, PlanInvocation, PlannerOptions, PolicyKind,
+            SavePlanOptions, TargetEvidence, persist_plan,
+        };
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let now = SystemTime::now();
+        let unique = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = Fixture(std::env::temp_dir().join(format!("reclaim-lazy-activity-{unique}")));
+        let deps = fixture.0.join("target/debug/deps");
+        fs::create_dir_all(&deps).unwrap();
+        fs::write(
+            fixture.0.join("Cargo.toml"),
+            "[package]\nname = \"sample\"\n",
+        )
+        .unwrap();
+        let entry = |name: &str, class, action| {
+            let path = deps.join(name);
+            // A superseded entry names the directory that holds the objects.
+            let kind = if class == ArtifactClass::SupersededObjects {
+                fs::create_dir(&path).unwrap();
+                PathKind::Directory
+            } else {
+                fs::write(&path, b"x").unwrap();
+                PathKind::File
+            };
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            PlanEntry::new(
+                PathSnapshot::with_details(&path, 1, kind, Some(modified)).unwrap(),
+                class,
+                TargetEvidence::project_context(fixture.0.join("Cargo.toml")).unwrap(),
+                action,
+                "reason",
+                false,
+            )
+            .unwrap()
+        };
+        let plan = Plan::new(
+            PlanInput::from_root(&fixture.0).unwrap(),
+            vec![
+                entry("kept.rlib", ArtifactClass::DepsOutput, PlanAction::Preserve),
+                entry(
+                    "old.o",
+                    ArtifactClass::SupersededObjects,
+                    PlanAction::Delete,
+                ),
+                entry("stale.rlib", ArtifactClass::StaleDeps, PlanAction::Delete),
+            ],
+        );
+        let document = persist_plan(
+            &plan,
+            SavePlanOptions {
+                created_at: now,
+                expires_at: now + Duration::from_secs(3600),
+                interactive_selection_modified: false,
+                invocation: PlanInvocation::new(
+                    PlanCommandKind::Plan,
+                    PolicyKind::Balanced,
+                    &ScannerOptions::default(),
+                    &InventoryOptions::default(),
+                    &PlannerOptions::default(),
+                ),
+            },
+        )
+        .unwrap();
+        let entries = &document.body.plan.entries;
+        let mut activity = ApplyActivity::new(&document, now);
+
+        activity.revalidate(&entries[0]);
+        activity.revalidate(&entries[1]);
+        assert!(activity.observed.is_none());
+
+        activity.revalidate(&entries[2]);
+        assert!(activity.observed.is_some());
     }
 
     #[test]

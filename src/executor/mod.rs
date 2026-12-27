@@ -82,7 +82,7 @@ fn collect_deleted_entries(
 
 fn delete_entry(
     entry: &PersistedPlanEntry,
-    activity: Option<&mut ApplyActivity>,
+    activity: Option<&mut ApplyActivity<'_>>,
     keep_seconds: Option<u64>,
     now: SystemTime,
 ) -> ApplyEntryResult {
@@ -109,7 +109,7 @@ fn delete_entry(
 /// active is reported as a stale plan without creating a lock file.
 fn delete_cache_entry_under_cargo_lock(
     entry: &PersistedPlanEntry,
-    activity: Option<&mut ApplyActivity>,
+    activity: Option<&mut ApplyActivity<'_>>,
     keep_seconds: Option<u64>,
     now: SystemTime,
 ) -> ApplyEntryResult {

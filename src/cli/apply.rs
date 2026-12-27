@@ -270,14 +270,17 @@ fn write_terminal_notable_entries(
     Ok(())
 }
 
+/// Only an entry that was never planned for deletion is routine. The match is
+/// exhaustive so a new status cannot be hidden from the terminal by default.
 fn is_terminal_notable(entry: &ApplyEntryResult) -> bool {
-    matches!(
-        entry.status,
+    match entry.status {
         ApplyEntryStatus::WouldDelete
-            | ApplyEntryStatus::Deleted
-            | ApplyEntryStatus::SkipStalePlan
-            | ApplyEntryStatus::DeleteFailed
-    )
+        | ApplyEntryStatus::Deleted
+        | ApplyEntryStatus::SkipLocked
+        | ApplyEntryStatus::SkipStalePlan
+        | ApplyEntryStatus::DeleteFailed => true,
+        ApplyEntryStatus::NotPlannedForDeletion => false,
+    }
 }
 
 fn write_apply_json_report(
@@ -333,5 +336,61 @@ pub(super) fn apply_status_label(status: ApplyEntryStatus) -> &'static str {
         ApplyEntryStatus::NotPlannedForDeletion => "not_planned_for_deletion",
         ApplyEntryStatus::SkipStalePlan => "skip_stale_plan",
         ApplyEntryStatus::DeleteFailed => "delete_failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cargo_reclaim::{ApplyTotals, PlanId};
+
+    use super::*;
+
+    fn entry(status: ApplyEntryStatus, path: &str) -> ApplyEntryResult {
+        ApplyEntryResult {
+            path: path.to_owned(),
+            planned_action: "delete".to_owned(),
+            status,
+            reason: "reason".to_owned(),
+            size_bytes: 1,
+            deleted_bytes: None,
+        }
+    }
+
+    // A cache skipped because a build holds the lock is why the run reclaimed
+    // less than planned, so the terminal must name it.
+    #[test]
+    fn the_terminal_lists_every_status_except_entries_never_planned_for_deletion() {
+        let statuses = [
+            ApplyEntryStatus::SkipLocked,
+            ApplyEntryStatus::WouldDelete,
+            ApplyEntryStatus::Deleted,
+            ApplyEntryStatus::SkipStalePlan,
+            ApplyEntryStatus::DeleteFailed,
+            ApplyEntryStatus::NotPlannedForDeletion,
+        ];
+        let entries = statuses
+            .iter()
+            .map(|status| entry(*status, &format!("/{}", apply_status_label(*status))))
+            .collect::<Vec<_>>();
+        let report = ApplyReport {
+            plan_id: PlanId::from_body(&"plan").expect("plan id"),
+            dry_run: false,
+            totals: ApplyTotals::default(),
+            entries,
+        };
+
+        let mut output = Vec::new();
+        write_terminal_notable_entries(&mut output, &report).expect("written");
+        let output = String::from_utf8(output).expect("utf-8");
+
+        for status in &statuses[..5] {
+            let label = apply_status_label(*status);
+            assert!(
+                output.contains(&format!("{label}\tdelete\t/{label}")),
+                "{output}"
+            );
+        }
+        assert!(!output.contains("/not_planned_for_deletion"), "{output}");
+        assert!(output.contains("entries not shown: 1 preserved/unchanged"));
     }
 }

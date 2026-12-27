@@ -53,6 +53,7 @@ Prefer focused files named by responsibility. Keep `mod.rs` files to declaration
 - Put unit tests in `#[cfg(test)] mod tests` next to the code. Use them for private helpers and small isolated decisions.
 - Put integration tests in top-level `tests/*.rs`. Use them for public CLI behavior, cross-module planning, persisted plans, executor and apply behavior, Cargo home flows, and scheduler behavior.
 - Put shared integration-test helpers in `tests/common/mod.rs` or another subdirectory module. Do not use `tests/common.rs`. Cargo compiles that file as an empty integration-test crate.
+- Create fixtures under `common::temp_root()`, not `std::env::temp_dir()`. It detaches the test from your own `CARGO_TARGET_DIR`, Cargo home, and saved reports.
 - Use temporary directories for deletion tests. Assert both the planned actions and the surviving protected files.
 - Scheduler tests do not depend on a real system service manager. Mark a test that does as an acceptance or manual test.
 

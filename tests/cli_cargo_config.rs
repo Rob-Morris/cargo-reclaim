@@ -1,7 +1,8 @@
+mod common;
+
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -15,7 +16,7 @@ fn cargo_config_recommend_json_reports_configured_output_dirs() -> Result<(), Bo
         "[build]\ntarget-dir = \"target-out\"\nbuild-dir = \"build-out\"\n",
     )?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "recommend", "--json", "--project"])
         .arg(&project)
         .output()?;
@@ -58,7 +59,7 @@ fn cargo_config_recommend_json_recommends_build_dir_when_missing() -> Result<(),
     let project = temp.path().join("project");
     write_project_config(&project, "[build]\ntarget-dir = \"target-out\"\n")?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "recommend", "--project"])
         .arg(&project)
         .arg("--json")
@@ -92,7 +93,7 @@ fn cargo_config_recommend_rejects_apply_flags() -> Result<(), Box<dyn Error>> {
     let original_config = fs::read_to_string(&config_path)?;
 
     for flag in ["--apply", "--yes"] {
-        let output = command_with_isolated_cargo_home(temp.path())
+        let output = common::cargo_reclaim_command(temp.path())
             .args(["cargo-config", "recommend", flag, "--project"])
             .arg(&project)
             .output()?;
@@ -112,7 +113,7 @@ fn cargo_config_recommend_rejects_apply_flags() -> Result<(), Box<dyn Error>> {
 #[test]
 fn cargo_config_recommend_help_exits_success_and_writes_stdout() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("cli_cargo_config_recommend_help")?;
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "recommend", "--help"])
         .output()?;
 
@@ -130,7 +131,7 @@ fn cargo_config_preview_json_creates_no_config_file_when_absent() -> Result<(), 
     write_project_manifest(&project)?;
     let config_path = project.join(".cargo/config.toml");
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "preview", "--json", "--project"])
         .arg(&project)
         .output()?;
@@ -171,7 +172,7 @@ fn cargo_config_preview_json_preserves_existing_config() -> Result<(), Box<dyn E
     let config_path = project.join(".cargo/config.toml");
     let original_config = fs::read_to_string(&config_path)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "preview", "--project"])
         .arg(&project)
         .arg("--json")
@@ -211,7 +212,7 @@ fn cargo_config_preview_refuses_when_build_dir_already_configured() -> Result<()
     let config_path = project.join(".cargo/config.toml");
     let original_config = fs::read_to_string(&config_path)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "preview", "--json", "--project"])
         .arg(&project)
         .output()?;
@@ -246,7 +247,7 @@ fn cargo_config_preview_rejects_apply_flags() -> Result<(), Box<dyn Error>> {
     let original_config = fs::read_to_string(&config_path)?;
 
     for flag in ["--apply", "--yes"] {
-        let output = command_with_isolated_cargo_home(temp.path())
+        let output = common::cargo_reclaim_command(temp.path())
             .args(["cargo-config", "preview", flag, "--project"])
             .arg(&project)
             .output()?;
@@ -271,7 +272,7 @@ fn cargo_config_apply_preview_creates_absent_config() -> Result<(), Box<dyn Erro
     let config_path = project.join(".cargo/config.toml");
     let preview_path = generate_preview_json(temp.path(), &project)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "apply", "--preview"])
         .arg(&preview_path)
         .args(["--yes", "--json"])
@@ -307,7 +308,7 @@ fn cargo_config_apply_preview_preserves_existing_comments_and_keys() -> Result<(
     )?;
     let preview_path = generate_preview_json(temp.path(), &project)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "apply", "--preview"])
         .arg(&preview_path)
         .args(["--yes", "--json"])
@@ -335,7 +336,7 @@ fn cargo_config_apply_preview_requires_yes_without_mutation() -> Result<(), Box<
     let config_path = project.join(".cargo/config.toml");
     let preview_path = generate_preview_json(temp.path(), &project)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "apply", "--preview"])
         .arg(&preview_path)
         .output()?;
@@ -358,7 +359,7 @@ fn cargo_config_apply_preview_refuses_stale_snapshot_without_mutation() -> Resul
     let stale_config = "[build]\ntarget-dir = \"changed-target\"\n";
     fs::write(&config_path, stale_config)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "apply", "--preview"])
         .arg(&preview_path)
         .args(["--yes", "--json"])
@@ -392,7 +393,7 @@ fn cargo_config_apply_preview_refuses_refused_operation_without_mutation()
     let original_config = fs::read_to_string(&config_path)?;
     let preview_path = generate_preview_json(temp.path(), &project)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "apply", "--preview"])
         .arg(&preview_path)
         .args(["--yes", "--json"])
@@ -425,7 +426,7 @@ fn cargo_config_apply_preview_refuses_non_cargo_config_target_without_mutation()
     preview["target_config_file"] = Value::String(path_string(&target_path));
     fs::write(&preview_path, serde_json::to_vec(&preview)?)?;
 
-    let output = command_with_isolated_cargo_home(temp.path())
+    let output = common::cargo_reclaim_command(temp.path())
         .args(["cargo-config", "apply", "--preview"])
         .arg(&preview_path)
         .args(["--yes", "--json"])
@@ -454,7 +455,7 @@ fn write_project_config(project: &Path, contents: &str) -> Result<(), Box<dyn Er
 }
 
 fn generate_preview_json(root: &Path, project: &Path) -> Result<PathBuf, Box<dyn Error>> {
-    let output = command_with_isolated_cargo_home(root)
+    let output = common::cargo_reclaim_command(root)
         .args(["cargo-config", "preview", "--json", "--project"])
         .arg(project)
         .output()?;
@@ -472,15 +473,6 @@ fn write_project_manifest(project: &Path) -> Result<(), Box<dyn Error>> {
         "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )?;
     Ok(())
-}
-
-fn command_with_isolated_cargo_home(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-reclaim"));
-    command.env("CARGO_HOME", root.join("cargo-home"));
-    command.env_remove("CARGO_BUILD_TARGET_DIR");
-    command.env_remove("CARGO_TARGET_DIR");
-    command.env_remove("CARGO_BUILD_BUILD_DIR");
-    command
 }
 
 fn path_string(path: impl AsRef<Path>) -> String {
@@ -510,7 +502,7 @@ struct TestTemp {
 impl TestTemp {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().canonicalize()?.join(format!(
+        let path = common::temp_root()?.join(format!(
             "cargo_reclaim_{name}_{}_{}",
             std::process::id(),
             unique

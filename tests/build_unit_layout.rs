@@ -1,3 +1,5 @@
+mod common;
+
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ struct Project(PathBuf);
 impl Project {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let root = std::env::temp_dir().canonicalize()?.join(format!(
+        let root = common::temp_root()?.join(format!(
             "cargo_reclaim_units_{name}_{}_{unique}",
             std::process::id()
         ));

@@ -1,3 +1,5 @@
+mod common;
+
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,8 +67,8 @@ fn scan_ancestor_config_affects_nested_project() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn scan_env_target_dir_detects_outside_default_named_path() -> Result<(), Box<dyn Error>> {
-    let _env_guard = EnvGuard::set("CARGO_BUILD_TARGET_DIR", "outside-output")?;
     let temp = TestTemp::new("recursive_env_target")?;
+    let _env_guard = EnvGuard::set("CARGO_BUILD_TARGET_DIR", "outside-output")?;
     write_manifest(temp.path())?;
     let target = temp.path().join("outside-output");
     fs::create_dir(&target)?;
@@ -305,7 +307,7 @@ struct TestTemp {
 impl TestTemp {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().canonicalize()?.join(format!(
+        let path = common::temp_root()?.join(format!(
             "cargo_reclaim_{name}_{}_{}",
             std::process::id(),
             unique

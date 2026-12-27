@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -17,7 +19,7 @@ struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().canonicalize()?.join(format!(
+        let path = common::temp_root()?.join(format!(
             "cargo_reclaim_hardlinks_{name}_{}_{unique}",
             std::process::id()
         ));

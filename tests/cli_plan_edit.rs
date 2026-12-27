@@ -1,3 +1,5 @@
+mod common;
+
 use std::error::Error;
 use std::fs;
 use std::io::Write;
@@ -119,7 +121,7 @@ fn edit_plan_deselects_without_deleting_on_apply_validation() -> Result<(), Box<
     assert_eq!(after["plan"]["totals"]["delete_candidate_count"], 0);
     assert_eq!(after["plan"]["totals"]["preserved_count"], 1);
 
-    let apply_output = Command::new(env!("CARGO_BIN_EXE_cargo-reclaim"))
+    let apply_output = common::cargo_reclaim_command(temp.path())
         .args(["apply", "--plan"])
         .arg(&plan_path)
         .output()?;
@@ -1077,7 +1079,7 @@ struct TestTemp {
 impl TestTemp {
     fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().canonicalize()?.join(format!(
+        let path = common::temp_root()?.join(format!(
             "cargo_reclaim_{name}_{}_{}",
             std::process::id(),
             unique

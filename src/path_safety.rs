@@ -6,11 +6,26 @@ use std::path::Path;
 pub(crate) fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
     let absolute = std::path::absolute(path)
         .map_err(|error| format!("failed to resolve deletion path: {error}"))?;
-    for ancestor in absolute.ancestors().skip(1) {
+    match absolute.parent() {
+        Some(parent) => require_real_directories(parent),
+        None => Ok(()),
+    }
+}
+
+/// Require `directory` and every ancestor to be a real directory. The one
+/// exception is a platform-owned alias (see [`trusted_system_alias`]), which an
+/// unprivileged process cannot retarget.
+pub(crate) fn require_real_directories(directory: &Path) -> Result<(), String> {
+    let absolute = std::path::absolute(directory)
+        .map_err(|error| format!("failed to resolve deletion path: {error}"))?;
+    for ancestor in absolute.ancestors() {
         let metadata = fs::symlink_metadata(ancestor).map_err(|error| {
             format!("failed to inspect ancestor {}: {error}", ancestor.display())
         })?;
         if metadata.file_type().is_symlink() {
+            if trusted_system_alias(ancestor) {
+                continue;
+            }
             return Err(format!("path ancestor {} is a symlink", ancestor.display()));
         }
         if !metadata.is_dir() {
@@ -21,4 +36,58 @@ pub(crate) fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// macOS ships `/var` and `/tmp` as root-owned symlinks into `/private`, so
+/// every temporary and per-user cache path crosses one. Accept exactly those,
+/// and only while they still resolve to the system location.
+fn trusted_system_alias(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let expected = match path.to_str() {
+            Some("/var") => Path::new("/private/var"),
+            Some("/tmp") => Path::new("/private/tmp"),
+            _ => return false,
+        };
+        fs::canonicalize(path).is_ok_and(|resolved| resolved == expected)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_temp_alias_is_accepted_but_user_symlinks_are_not() {
+        use std::os::unix::fs::symlink;
+        let base = Path::new("/tmp").join(format!("reclaim_path_safety_{}", std::process::id()));
+        let real = base.join("real");
+        fs::create_dir_all(real.join("child")).unwrap();
+        assert_eq!(reject_symlink_ancestors(&real.join("child/file")), Ok(()));
+        symlink(&real, base.join("alias")).unwrap();
+        let rejected = reject_symlink_ancestors(&base.join("alias/child/file"));
+        fs::remove_dir_all(&base).unwrap();
+        assert!(rejected.is_err_and(|reason| reason.contains("is a symlink")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_components_cannot_hide_a_symlinked_ancestor() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("reclaim_path_safety_dots_{}", std::process::id()));
+        fs::create_dir_all(base.join("real/inner")).unwrap();
+        symlink(base.join("real/inner"), base.join("alias")).unwrap();
+        let rejected = reject_symlink_ancestors(&base.join("alias/../file"));
+        fs::remove_dir_all(&base).unwrap();
+        assert!(rejected.is_err_and(|reason| reason.contains("is a symlink")));
+    }
 }

@@ -204,9 +204,27 @@ impl PolicyThresholdConfig {
 /// nukes targets. `target_free_disk_bytes` is a budget goal shared by limited runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackgroundConfig {
+    pub retention: Vec<PressureRetention>,
     pub enabled: Option<bool>,
     pub target_free_disk_bytes: Option<u64>,
     pub triggers: Vec<BackgroundTrigger>,
+}
+
+/// Shorten cache retention only while an explicit disk-pressure threshold is breached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PressureRetention {
+    pub min_free_disk_bytes: u64,
+    pub recent_write_keep_window: Duration,
+}
+
+impl BackgroundConfig {
+    pub fn retention_for_free_bytes(&self, available: u64) -> Option<Duration> {
+        self.retention
+            .iter()
+            .filter(|tier| available < tier.min_free_disk_bytes)
+            .min_by_key(|tier| tier.min_free_disk_bytes)
+            .map(|tier| tier.recent_write_keep_window)
+    }
 }
 
 /// One background trigger. A firing cadence plus, independently configurable:
@@ -359,7 +377,28 @@ impl BackgroundConfig {
             });
         }
 
+        let retention = document
+            .retention
+            .into_iter()
+            .map(|tier| {
+                Ok(PressureRetention {
+                    min_free_disk_bytes: parse_config_size(&tier.min_free_disk)?,
+                    recent_write_keep_window: parse_config_duration(
+                        &tier.recent_write_keep_window,
+                    )?,
+                })
+            })
+            .collect::<Result<Vec<_>, ConfigError>>()?;
+        let mut ordered = retention.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|tier| tier.min_free_disk_bytes);
+        if ordered.windows(2).any(|pair| {
+            pair[0].min_free_disk_bytes == pair[1].min_free_disk_bytes
+                || pair[0].recent_write_keep_window > pair[1].recent_write_keep_window
+        }) {
+            return Err(ConfigError::InvalidPressureRetention);
+        }
         Ok(Self {
+            retention,
             enabled: document.enabled,
             target_free_disk_bytes: document
                 .target_free_disk

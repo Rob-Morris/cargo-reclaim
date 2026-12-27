@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cargo_reclaim::{
-    BackgroundRunEventKind, BackgroundServiceClock, BackgroundServiceOptions,
-    BackgroundServicePaths, BackgroundServiceSleeper, BackgroundServiceState,
-    BackgroundServiceStatus, PersistedTimestamp, PlatformBackgroundServiceCycleRunner,
-    load_config_from_path, read_background_run_log, read_background_service_state,
-    refresh_background_service_state, run_background_service_with_runtime,
-    write_background_service_state,
+    BackgroundRunEventKind, BackgroundRunReport, BackgroundRunRequest, BackgroundRunTrigger,
+    BackgroundServiceClock, BackgroundServiceCycleRunner, BackgroundServiceError,
+    BackgroundServiceOptions, BackgroundServicePaths, BackgroundServiceSleeper,
+    BackgroundServiceState, BackgroundServiceStatus, PersistedTimestamp,
+    PlatformBackgroundServiceCycleRunner, load_config_from_path, read_background_run_log,
+    read_background_service_state, refresh_background_service_state,
+    run_background_service_with_runtime, write_background_service_state,
 };
 
 #[test]
@@ -594,4 +595,86 @@ impl Drop for TestTemp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn hourly_pressure_retention_changes_age_without_extra_cycles_or_disruption()
+-> Result<(), Box<dyn Error>> {
+    struct Capture(Vec<BackgroundRunRequest>);
+    impl BackgroundServiceCycleRunner for Capture {
+        fn run_cycle(
+            &mut self,
+            request: BackgroundRunRequest,
+        ) -> Result<BackgroundRunReport, BackgroundServiceError> {
+            let decision = match &request.trigger {
+                BackgroundRunTrigger::Decision(decision) => decision.clone(),
+                _ => unreachable!("service resolves the trigger before running"),
+            };
+            let report = BackgroundRunReport {
+                run_id: request.run_id.clone(),
+                decision,
+                plan_id: None,
+                apply_report: None,
+            };
+            self.0.push(request);
+            Ok(report)
+        }
+    }
+    for (normal, expected) in [("48h", 900), ("1m", 60)] {
+        let temp = TestTemp::new("pressure_retention_request")?;
+        let project = write_project(temp.path())?;
+        let body = format!(
+            r#"
+roots = [{}]
+[planner]
+recent_write_keep_window = "{normal}"
+[scheduler]
+mode = "cleanup"
+policy = "conservative"
+allow_unattended_cleanup = true
+[background]
+enabled = true
+[[background.trigger]]
+every = "1h"
+min_free_disk = "1000000000 GiB"
+[[background.retention]]
+min_free_disk = "1000000000 GiB"
+recent_write_keep_window = "4h"
+[[background.retention]]
+min_free_disk = "999999999 GiB"
+recent_write_keep_window = "15m"
+"#,
+            toml_string(&project)
+        );
+        let config_path = write_config(temp.path(), &body)?;
+        let config = load_config_from_path(&config_path)?;
+        let mut runner = Capture(Vec::new());
+        let summary = run_background_service_with_runtime(
+            BackgroundServiceOptions {
+                config_path,
+                state_dir: temp.path().join("state"),
+                log_dir: temp.path().join("logs"),
+                mode: None,
+                max_cycles: Some(1),
+            },
+            &config,
+            &mut FakeClock::new([1_000, 1_100]),
+            &mut FakeSleeper::default(),
+            &mut runner,
+        )?;
+        assert_eq!(summary.cycles_completed, 1);
+        assert_eq!(runner.0.len(), 1);
+        let request = &runner.0[0];
+        assert_eq!(
+            request.planner_options.recent_write_keep_window,
+            Some(Duration::from_secs(expected))
+        );
+        assert!(!request.planner_options.interrupt_active_build);
+        assert_eq!(
+            request.planner_options.whole_target_mode,
+            cargo_reclaim::WholeTargetMode::Off
+        );
+        assert_eq!(request.policy, cargo_reclaim::PolicyKind::Conservative);
+    }
+    Ok(())
 }

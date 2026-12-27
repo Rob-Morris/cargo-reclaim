@@ -65,7 +65,7 @@ pub use config::{
     BackgroundConfig, BackgroundLimiter, BackgroundMode, BackgroundTrigger,
     CARGO_CONFIG_RECOMMEND_SCHEMA_VERSION, CargoConfigOutputDir, CargoConfigRecommendReport,
     CargoConfigRecommendRequest, CargoConfigRecommendation, ConfigError, PolicyThresholdConfig,
-    ReclaimConfig, SchedulerRetentionConfig, WholeTargetConfig,
+    PressureRetention, ReclaimConfig, SchedulerRetentionConfig, WholeTargetConfig,
     build_cargo_config_recommend_report, load_config_from_path, parse_config,
 };
 pub use disk::{DiskFreeSpace, disk_free_basis_points, disk_free_space};

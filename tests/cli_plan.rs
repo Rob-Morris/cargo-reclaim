@@ -864,8 +864,8 @@ fn apply_reports_stale_skip_after_target_changes() -> Result<(), Box<dyn Error>>
 
     assert!(apply_output.status.success());
     let stdout = String::from_utf8(apply_output.stdout)?;
-    assert!(stdout.contains("stale skips: 0"));
-    assert!(stdout.contains("would delete: 1"));
+    assert!(stdout.contains("stale skips: 1"));
+    assert!(stdout.contains("would delete: 0"));
     Ok(())
 }
 
@@ -894,10 +894,10 @@ fn apply_yes_reports_stale_skip_without_deleting_changed_path() -> Result<(), Bo
         .output()?;
 
     assert!(apply_output.status.success());
-    assert!(!artifact.exists());
+    assert!(artifact.exists());
     let stdout = String::from_utf8(apply_output.stdout)?;
-    assert!(stdout.contains("stale skips: 0"));
-    assert!(stdout.contains("deleted: 1"));
+    assert!(stdout.contains("stale skips: 1"));
+    assert!(stdout.contains("deleted: 0"));
     Ok(())
 }
 

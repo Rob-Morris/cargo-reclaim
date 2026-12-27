@@ -185,8 +185,10 @@ fn run_after_started(
 
     let mut planner_options = request.planner_options.clone();
     apply_target_size_goal_budget(&mut planner_options, &decision);
-    resolve_command_toolchain_hash_options(&mut planner_options)
-        .map_err(|source| failure(&request, BackgroundRunnerError::ToolchainHash(source)))?;
+    if request.policy != PolicyKind::Conservative {
+        resolve_command_toolchain_hash_options(&mut planner_options)
+            .map_err(|source| failure(&request, BackgroundRunnerError::ToolchainHash(source)))?;
+    }
 
     let plan = build_plan_from_roots_with_active_observation_provider(
         request.roots.clone(),
@@ -215,8 +217,11 @@ fn run_after_started(
     save_plan_to_path(&request.plan_path, &document)
         .map_err(|source| failure(&request, BackgroundRunnerError::SavePlan(source)))?;
 
-    let plan_summary =
+    let mut plan_summary =
         BackgroundPlanSummary::from_plan_id_and_totals(request.policy, &document.id, plan.totals);
+    plan_summary.recent_write_keep_window_seconds = planner_options
+        .recent_write_keep_window
+        .map(|window| window.as_secs());
     let plan_built = BackgroundRunLogRecord::new(
         request.run_id.clone(),
         persisted_timestamp_or_failure(&request)?,
@@ -224,7 +229,7 @@ fn run_after_started(
     )
     .with_selected_policy(request.policy)
     .with_trigger(trigger_summary.clone())
-    .with_plan(plan_summary)
+    .with_plan(plan_summary.clone())
     .with_plan_skipped_paths(&plan);
     append_record_or_failure(&request, &plan_built)?;
 
@@ -243,11 +248,7 @@ fn run_after_started(
         )
         .with_selected_policy(request.policy)
         .with_trigger(trigger_summary)
-        .with_plan(BackgroundPlanSummary::from_plan_id_and_totals(
-            request.policy,
-            &document.id,
-            plan.totals,
-        ))
+        .with_plan(plan_summary)
         .with_plan_skipped_paths(&plan)
         .with_apply(BackgroundApplySummary::from_apply_report(&report));
         append_record_or_failure(&request, &apply_completed)?;

@@ -346,7 +346,9 @@ fn run_smart_trim_cleanup(
 ) -> Result<ApplyReport, CliError> {
     let mut planner_options = command.planner_options.clone();
     planner_options.whole_target_mode = WholeTargetMode::Off;
-    resolve_command_toolchain_hash_options(&mut planner_options)?;
+    if command.policy != PolicyKind::Conservative {
+        resolve_command_toolchain_hash_options(&mut planner_options)?;
+    }
     let plan_roots = smart_trim_plan_roots(command);
     let scanner_options = if command.selected_targets.is_empty() {
         command.scanner_options.clone()

@@ -137,6 +137,7 @@ Every flag, subcommand, and config key is in the [Command reference](docs/comman
 - `apply` revalidates the saved plan against the filesystem. It skips entries that changed, vanished, became symlinks, or no longer match the saved snapshot.
 - A target with an active `cargo` or `rustc` process, or a recent write, is protected as a whole.
 - Reclaim runs between builds. Cargo rebuilds anything still needed on the next build.
+- Incremental caches are also deleted only while cargo-reclaim holds the profile lock. A busy profile is skipped.
 
 See [Policies and active build protection](docs/policies.md#active-build-protection) for the full rules.
 
@@ -211,6 +212,7 @@ cargo-reclaim scheduler service status --config ~/.config/cargo-reclaim/reclaim.
 > **Warning:** `kill_active_builds = true` stops `cargo` and `rustc` processes. `whole_target = "delete"` deletes whole target directories.
 > Read [Disruptive triggers](docs/scheduler.md#disruptive-triggers) before you set either key.
 
+`[[background.retention]]` shortens the recent-write window as free disk space falls. See [Pressure retention](docs/scheduler.md#pressure-retention).
 The scheduler keeps its own state bounded with retention budgets. See [State retention](docs/scheduler.md#state-retention).
 The default state and log paths differ by platform. See [Default paths](docs/scheduler.md#default-paths).
 

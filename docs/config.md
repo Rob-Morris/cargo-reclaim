@@ -89,6 +89,7 @@ Retention budgets apply to the service state. Each key has the default shown.
 | `enabled`           | boolean  | Enables the resident watcher.                                                            |
 | `target_free_disk`  | size     | Budget goal: how much a limited run reclaims.                                            |
 | `trigger`           | array    | Independent `[[background.trigger]]` blocks. See below.                                  |
+| `retention`         | array    | `[[background.retention]]` disk-pressure tiers. See below.                               |
 
 ### Deprecated flat keys
 
@@ -118,6 +119,19 @@ Each trigger fires on its own cadence. Use as many triggers as needed.
 | `min_free_disk`            | size    | Limiter. Cleans only when free disk space falls below this size.                                    |
 
 Unknown trigger keys fail at load time. The loader does not ignore them.
+
+## `[[background.retention]]`
+
+Each tier shortens `[planner].recent_write_keep_window` while free disk space is below its threshold.
+
+| Key                        | Type     | Meaning                                                              |
+| -------------------------- | -------- | -------------------------------------------------------------------- |
+| `min_free_disk`            | size     | The tier applies when free disk space is below this size.            |
+| `recent_write_keep_window` | duration | The keep window to use while the tier applies.                       |
+
+The tier with the smallest breached threshold wins. Free space equal to a threshold does not breach it.
+A tier can only shorten the normal window, and a tier with a lower threshold must not have a longer window.
+Two tiers cannot share a threshold. See [Pressure retention](scheduler.md#pressure-retention).
 
 ## Example
 

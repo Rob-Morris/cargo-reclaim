@@ -253,6 +253,7 @@ fn apply_entry(path: &str, status: ApplyEntryStatus, size_bytes: u64) -> ApplyEn
 
 fn status_label(status: ApplyEntryStatus) -> &'static str {
     match status {
+        ApplyEntryStatus::SkipLocked => "skip_locked",
         ApplyEntryStatus::WouldDelete => "would_delete",
         ApplyEntryStatus::Deleted => "deleted",
         ApplyEntryStatus::NotPlannedForDeletion => "not_planned_for_deletion",

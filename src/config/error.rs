@@ -14,6 +14,7 @@ pub enum ConfigError {
     InvalidPercentage(String),
     InvalidBackgroundMode(String),
     InvalidWholeTargetMode(String),
+    InvalidPressureRetention,
 }
 
 impl fmt::Display for ConfigError {
@@ -30,6 +31,7 @@ impl fmt::Display for ConfigError {
             Self::UnsupportedVersion(version) => {
                 write!(formatter, "unsupported config version {version}")
             }
+            Self::InvalidPressureRetention => formatter.write_str("disk-pressure retention thresholds must be distinct, with shorter retention at lower free space"),
             Self::InvalidDuration(value) => write!(formatter, "invalid config duration `{value}`"),
             Self::InvalidSize(value) => write!(formatter, "invalid config size `{value}`"),
             Self::InvalidPercentage(value) => {

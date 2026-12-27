@@ -379,7 +379,7 @@ fn apply_honors_relative_exclusions_during_recent_write_revalidation() -> Result
     ] {
         fs::File::open(path)?.set_modified(old)?;
     }
-    let mut document = persisted_plan_for_path(&file, 3)?;
+    let mut document = persisted_plan_for_class(&file, 3, ArtifactClass::Tmp)?;
     document.body.plan.input.roots = vec![temp.path.to_string_lossy().into_owned()];
     document.body.invocation.scanner_options.skipped_paths =
         vec![skipped.to_string_lossy().into_owned()];
@@ -440,12 +440,12 @@ fn apply_requires_real_paths_when_a_parent_is_already_symlinked() -> Result<(), 
     fs::write(&file, b"abc")?;
     let now = UNIX_EPOCH + Duration::from_secs(1_100);
 
-    let aliased_plan = persisted_plan_for_path(&file, 3)?;
+    let aliased_plan = persisted_plan_for_class(&file, 3, ArtifactClass::Tmp)?;
     let report = execute_persisted_plan_apply(&aliased_plan, now)?;
     assert_eq!(report.totals.stale_skip_count, 1);
     assert!(file.exists());
 
-    let real_plan = persisted_plan_for_path(file.canonicalize()?, 3)?;
+    let real_plan = persisted_plan_for_class(file.canonicalize()?, 3, ArtifactClass::Tmp)?;
     let report = execute_persisted_plan_apply(&real_plan, now)?;
     assert_eq!(report.totals.applied_count, 1);
     assert!(!file.exists());
@@ -456,12 +456,21 @@ fn persisted_plan_for_path(
     path: impl Into<PathBuf>,
     size_bytes: u64,
 ) -> Result<cargo_reclaim::PersistedPlan, Box<dyn Error>> {
+    persisted_plan_for_class(path, size_bytes, ArtifactClass::Incremental)
+}
+
+/// Classes other than the incremental ones are deleted without a Cargo profile lock.
+fn persisted_plan_for_class(
+    path: impl Into<PathBuf>,
+    size_bytes: u64,
+    class: ArtifactClass,
+) -> Result<cargo_reclaim::PersistedPlan, Box<dyn Error>> {
     let path = path.into();
     let modified = fs::metadata(&path)?.modified().ok();
     let snapshot = PathSnapshot::with_details(path, size_bytes, PathKind::File, modified)?;
     let entry = PlanEntry::new(
         snapshot,
-        ArtifactClass::Incremental,
+        class,
         TargetEvidence::project_context("Cargo.toml")?,
         PlanAction::Delete,
         "derived intermediate output",
@@ -591,4 +600,184 @@ impl Drop for TestTemp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn incremental_apply_skips_a_busy_cargo_profile_and_preserves_outputs() -> Result<(), Box<dyn Error>>
+{
+    use fs2::FileExt;
+    let temp = TestTemp::new("busy_cargo_profile")?;
+    let profile = temp.path.join("target/debug");
+    let cache = profile.join("incremental/session/cache.bin");
+    fs::create_dir_all(cache.parent().unwrap())?;
+    fs::create_dir_all(profile.join("deps"))?;
+    fs::write(&cache, b"abc")?;
+    fs::write(profile.join("app"), b"executable")?;
+    fs::write(profile.join("deps/test-binary"), b"test")?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join(".cargo-lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    let blocked = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(blocked.entries[0].status, ApplyEntryStatus::SkipLocked);
+    assert!(cache.exists());
+    FileExt::unlock(&lock)?;
+    let available =
+        execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(available.entries[0].status, ApplyEntryStatus::Deleted);
+    assert!(profile.join(".cargo-lock").is_file());
+    assert_eq!(fs::read(profile.join("app"))?, b"executable");
+    assert_eq!(fs::read(profile.join("deps/test-binary"))?, b"test");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn incremental_apply_rejects_lock_and_profile_symlinks() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+    let temp = TestTemp::new("cargo_lock_symlink")?;
+    let profile = temp.path.join("target/debug");
+    let cache = profile.join("incremental/cache.bin");
+    fs::create_dir_all(cache.parent().unwrap())?;
+    fs::write(&cache, b"abc")?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let outside = temp.path.join("outside");
+    fs::write(&outside, b"untouched")?;
+    symlink(&outside, profile.join(".cargo-lock"))?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipLocked);
+    assert_eq!(fs::read(&outside)?, b"untouched");
+    fs::remove_file(profile.join(".cargo-lock"))?;
+    let moved = temp.path.join("moved-profile");
+    fs::rename(&profile, &moved)?;
+    symlink(&moved, &profile)?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+    assert!(moved.join("incremental/cache.bin").exists());
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn locking_one_profile_does_not_block_an_independent_profile() -> Result<(), Box<dyn Error>> {
+    use fs2::FileExt;
+    let temp = TestTemp::new("cargo_profile_isolation")?;
+    let debug = temp.path.join("target/debug");
+    let release = temp.path.join("target/aarch64-apple-darwin/release");
+    fs::create_dir_all(&debug)?;
+    fs::create_dir_all(release.join("incremental"))?;
+    let cache = release.join("incremental/cache.bin");
+    fs::write(&cache, b"abc")?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(debug.join(".cargo-lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::Deleted);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_apply_rejects_a_symlinked_session_ancestor() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+    let temp = TestTemp::new("cargo_session_symlink")?;
+    let session = temp.path.join("target/debug/incremental/session");
+    fs::create_dir_all(&session)?;
+    let cache = session.join("cache.bin");
+    fs::write(&cache, b"abc")?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let replacement = temp.path.join("replacement");
+    fs::rename(&session, &replacement)?;
+    symlink(&replacement, &session)?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+    assert_eq!(fs::read(replacement.join("cache.bin"))?, b"abc");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_file_named_incremental_does_not_select_a_different_lock() -> Result<(), Box<dyn Error>> {
+    use fs2::FileExt;
+    let temp = TestTemp::new("cargo_nested_incremental_name")?;
+    let profile = temp.path.join("target/debug");
+    let cache = profile.join("incremental/session/incremental");
+    fs::create_dir_all(cache.parent().unwrap())?;
+    fs::write(&cache, b"abc")?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join(".cargo-lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipLocked);
+    assert!(cache.exists());
+    assert!(!profile.join("incremental/session/.cargo-lock").exists());
+    Ok(())
+}
+
+#[test]
+fn incremental_apply_rejects_rewritten_descendants_even_after_they_age()
+-> Result<(), Box<dyn Error>> {
+    for keep_seconds in [None, Some(60)] {
+        let temp = TestTemp::new("cache_descendant_stale")?;
+        let directory = temp.path.join("target/debug/incremental");
+        let cache = directory.join("session/cache.bin");
+        fs::create_dir_all(cache.parent().unwrap())?;
+        fs::write(&cache, b"abc")?;
+        let mut document = persisted_plan_for_directory(&directory, 3, false)?;
+        document
+            .body
+            .invocation
+            .planner_options
+            .recent_write_keep_window_seconds = keep_seconds;
+        document.id = PlanId::from_body(&document.body)?;
+        fs::write(&cache, b"changed descendant")?;
+        // Move all current descendant times into the past: age alone must not
+        // permit a changed saved plan, even once the new data is old enough.
+        let old = UNIX_EPOCH + Duration::from_secs(900);
+        fs::File::options()
+            .write(true)
+            .open(&cache)?
+            .set_times(fs::FileTimes::new().set_modified(old))?;
+        let now = SystemTime::now() + Duration::from_secs(120);
+        document.body.expires_at =
+            cargo_reclaim::PersistedTimestamp::from_system_time(now + Duration::from_secs(60))?;
+        document.id = PlanId::from_body(&document.body)?;
+        let report = execute_persisted_plan_apply(&document, now)?;
+        assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+        assert!(cache.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_incremental_directory_plans_require_regeneration() -> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("legacy_cache_plan")?;
+    let directory = temp.path.join("target/debug/incremental");
+    let cache = directory.join("session/cache.bin");
+    fs::create_dir_all(cache.parent().unwrap())?;
+    fs::write(&cache, b"abc")?;
+    let mut document = persisted_plan_for_directory(&directory, 3, false)?;
+    document.body.plan.entries[0].snapshot.content_fingerprint = None;
+    document.id = PlanId::from_body(&document.body)?;
+    fs::write(&cache, b"changed descendant")?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+    assert!(report.entries[0].reason.contains("regenerate"));
+    assert!(cache.exists());
+    Ok(())
 }

@@ -2,7 +2,8 @@ use std::fs::{self, Metadata};
 use std::path::{Component, Path, PathBuf};
 
 use crate::persistence::{
-    PersistedPathSnapshot, PersistedPlanEntry, PersistedTimestamp, fingerprint_path,
+    PersistedPathSnapshot, PersistedPlanEntry, PersistedTimestamp, fingerprint_cache_metadata,
+    fingerprint_path,
 };
 
 use super::report::{ApplyEntryResult, ApplyEntryStatus};
@@ -76,6 +77,17 @@ pub(super) fn delete_revalidated_entry(entry: ApplyEntryResult) -> ApplyEntryRes
 }
 
 fn revalidate_entry_snapshot(entry: &PersistedPlanEntry) -> Result<(), String> {
+    if matches!(
+        entry.artifact_class.as_str(),
+        "incremental" | "stale_incremental"
+    ) && entry.snapshot.path_kind == "directory"
+        && entry.snapshot.content_fingerprint.is_none()
+    {
+        return Err(
+            "skip_stale_plan: incremental directory fingerprint is missing; regenerate the plan"
+                .to_string(),
+        );
+    }
     revalidate_snapshot(&entry.snapshot)?;
 
     if entry.artifact_class == "whole_target" {
@@ -113,7 +125,15 @@ fn revalidate_snapshot(snapshot: &PersistedPathSnapshot) -> Result<(), String> {
         ));
     }
 
-    if snapshot.path_kind != "directory" || snapshot.content_fingerprint.is_some() {
+    // Metadata fingerprints already cover all descendant lengths, including shallow
+    // snapshots whose recorded aggregate size intentionally excludes descendants.
+    let metadata_fingerprint = snapshot
+        .content_fingerprint
+        .as_ref()
+        .is_some_and(|value| value.starts_with("metadata-sha256:"));
+    if snapshot.path_kind != "directory"
+        || (snapshot.content_fingerprint.is_some() && !metadata_fingerprint)
+    {
         let current_size = measure_size(path, &metadata, snapshot.content_fingerprint.is_some())?;
         if current_size != snapshot.size_bytes {
             return Err(format!(
@@ -149,7 +169,12 @@ fn revalidate_content_fingerprint(snapshot: &PersistedPathSnapshot) -> Result<()
             snapshot.path
         )
     })?;
-    let current_fingerprint = fingerprint_path(path, &metadata)
+    let fingerprint = if expected_fingerprint.starts_with("metadata-sha256:") {
+        fingerprint_cache_metadata(path, &metadata)
+    } else {
+        fingerprint_path(path, &metadata)
+    };
+    let current_fingerprint = fingerprint
         .map_err(|error| format!("skip_stale_plan: failed to fingerprint path: {error}"))?;
     if current_fingerprint != *expected_fingerprint {
         return Err("skip_stale_plan: content fingerprint changed".to_string());

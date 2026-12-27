@@ -82,6 +82,8 @@ pub(super) struct PlannerConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BackgroundDocument {
+    #[serde(default)]
+    pub retention: Vec<PressureRetentionDocument>,
     pub enabled: Option<bool>,
     pub target_free_disk: Option<String>,
     // Canonical form: an array of independent triggers, `[[background.trigger]]`.
@@ -94,6 +96,13 @@ pub(super) struct BackgroundDocument {
     pub check_every: Option<String>,
     pub only_when_disk_free_below: Option<String>,
     pub min_free_disk: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PressureRetentionDocument {
+    pub min_free_disk: String,
+    pub recent_write_keep_window: String,
 }
 
 #[derive(Debug, Deserialize)]

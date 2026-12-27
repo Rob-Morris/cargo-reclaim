@@ -128,7 +128,8 @@ fn persists_and_loads_plan_with_stable_id_and_timestamps() -> Result<(), Box<dyn
         loaded.body.plan.entries[0]
             .snapshot
             .content_fingerprint
-            .is_none()
+            .as_ref()
+            .is_some_and(|fingerprint| fingerprint.starts_with("metadata-sha256:"))
     );
     assert_eq!(loaded.body.plan.totals.skipped_path_count, 0);
     assert!(loaded.body.plan.skipped_paths.is_empty());
@@ -449,7 +450,7 @@ fn audit_plans_summarize_active_skips_per_target() -> Result<(), Box<dyn Error>>
             active_skip_entry("/w/a/target", "/w/a/target/debug/deps/one.rmeta", 10)?,
             active_skip_entry("/w/a/target", "/w/a/target/debug/deps/two.rmeta", 20)?,
             active_skip_entry("/w/b/target", "/w/b/target/debug/deps/three.rmeta", 30)?,
-            deletable_entry("/w/c/target/debug/incremental")?,
+            deletable_entry("/w/c/target/debug/tmp")?,
         ],
     );
 
@@ -538,7 +539,7 @@ fn active_skip_entry(
 fn deletable_entry(path: &str) -> Result<PlanEntry, Box<dyn Error>> {
     Ok(PlanEntry::new(
         PathSnapshot::with_details(path, 3, PathKind::Directory, None)?,
-        ArtifactClass::Incremental,
+        ArtifactClass::Tmp,
         TargetEvidence::project_context("Cargo.toml")?,
         PlanAction::Delete,
         "derived intermediate output",

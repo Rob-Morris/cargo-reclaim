@@ -65,7 +65,9 @@ impl ApplyTotals {
                         .applied_bytes
                         .saturating_add(entry.deleted_bytes.unwrap_or(entry.size_bytes));
                 }
-                ApplyEntryStatus::NotPlannedForDeletion => totals.skipped_count += 1,
+                ApplyEntryStatus::NotPlannedForDeletion | ApplyEntryStatus::SkipLocked => {
+                    totals.skipped_count += 1
+                }
                 ApplyEntryStatus::SkipStalePlan => {
                     totals.skipped_count += 1;
                     totals.stale_skip_count += 1;
@@ -109,6 +111,7 @@ impl ApplyEntryResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyEntryStatus {
+    SkipLocked,
     WouldDelete,
     Deleted,
     NotPlannedForDeletion,

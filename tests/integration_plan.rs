@@ -411,15 +411,14 @@ fn hash_grouped_intermediates_respect_policy_and_weak_evidence() -> Result<(), B
         &ScannerOptions::default(),
         &InventoryOptions::default(),
     )?;
-    let conservative_entry = entry_for(
-        &conservative,
-        strong_target.join(format!("debug/sample-{hash}.json")),
-    )?;
-    assert_eq!(
-        conservative_entry.artifact_class,
-        ArtifactClass::FingerprintGroupIntermediate
+    assert!(
+        conservative.entries.is_empty(),
+        "conservative inventory must not enumerate fingerprint intermediates"
     );
-    assert_eq!(conservative_entry.action, PlanAction::Preserve);
+    assert_eq!(
+        fs::read(strong_target.join(format!("debug/sample-{hash}.json")))?,
+        b"profile"
+    );
 
     let weak = TestTemp::new("integration_hash_policy_weak")?;
     let weak_target = weak.path().join("target");

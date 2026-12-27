@@ -31,6 +31,7 @@ pub(crate) struct BackgroundCycleRequestContext {
     allow_unattended_whole_target_delete: bool,
     default_whole_target: Option<WholeTargetConfig>,
     background_enabled: bool,
+    retention: crate::config::BackgroundConfig,
 }
 
 impl BackgroundCycleRequestContext {
@@ -63,6 +64,7 @@ impl BackgroundCycleRequestContext {
                 .unwrap_or(false),
             default_whole_target: config.whole_target,
             background_enabled: config.background.enabled.unwrap_or(true),
+            retention: config.background.clone(),
         })
     }
 
@@ -140,6 +142,18 @@ impl BackgroundCycleRequestContext {
         let mut planner_options = self.planner_options.clone();
         planner_options.whole_target_mode = whole_target_mode;
         planner_options.interrupt_active_build = interrupt_active_build;
+        if !self.retention.retention.is_empty()
+            && let Some(space) = self.observed_disk_free_space()?
+            && let Some(window) = self
+                .retention
+                .retention_for_free_bytes(space.available_bytes)
+        {
+            planner_options.recent_write_keep_window = Some(
+                planner_options
+                    .recent_write_keep_window
+                    .map_or(window, |normal| normal.min(window)),
+            );
+        }
         Ok(BackgroundRunRequest {
             run_id,
             log_path,

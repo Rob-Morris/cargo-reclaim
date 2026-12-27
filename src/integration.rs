@@ -307,6 +307,25 @@ fn build_plan_from_scan_items_with_active_observation_impl(
             .skipped_paths
             .extend(scanner_skipped_paths.iter().cloned());
 
+        if policy == PolicyKind::Conservative
+            && planner_options.whole_target_mode == WholeTargetMode::Off
+        {
+            match crate::inventory::incremental_candidates(
+                &target_candidate.path,
+                &evidence,
+                &target_context,
+                &inventory_options,
+            ) {
+                Ok(cache_candidates) => candidates.extend(cache_candidates),
+                Err(error) => {
+                    if !push_vanished_inventory_skip(&error, &mut skipped_paths)? {
+                        return Err(error);
+                    }
+                }
+            }
+            continue;
+        }
+
         if planner_options.whole_target_mode == WholeTargetMode::Off
             || has_skipped_descendant(&target_candidate.path, &inventory_options)
         {

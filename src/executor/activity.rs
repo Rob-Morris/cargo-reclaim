@@ -105,16 +105,19 @@ impl ApplyActivity {
         if result.status != ApplyEntryStatus::WouldDelete {
             return result;
         }
-        if let Some(reason) = self.skip_reason(Path::new(&entry.snapshot.path)) {
-            return ApplyEntryResult::new(
-                entry.snapshot.path.clone(),
-                entry.action.clone(),
-                ApplyEntryStatus::SkipStalePlan,
-                entry.snapshot.size_bytes,
-                format!("skip_stale_plan: {reason}"),
-            );
-        }
-        result
+        self.activity_skip(entry).unwrap_or(result)
+    }
+
+    /// The skip result for an entry whose target became active after planning.
+    pub(super) fn activity_skip(&mut self, entry: &PersistedPlanEntry) -> Option<ApplyEntryResult> {
+        let reason = self.skip_reason(Path::new(&entry.snapshot.path))?;
+        Some(ApplyEntryResult::new(
+            entry.snapshot.path.clone(),
+            entry.action.clone(),
+            ApplyEntryStatus::SkipStalePlan,
+            entry.snapshot.size_bytes,
+            format!("skip_stale_plan: {reason}"),
+        ))
     }
 
     fn skip_reason(&mut self, path: &Path) -> Option<String> {

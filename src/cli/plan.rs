@@ -27,7 +27,9 @@ pub(super) fn run_plan_command(
         inventory_options,
         mut planner_options,
     } = command;
-    resolve_command_toolchain_hash_options(&mut planner_options)?;
+    if policy != cargo_reclaim::PolicyKind::Conservative {
+        resolve_command_toolchain_hash_options(&mut planner_options)?;
+    }
     let plan = build_plan_from_roots_with_active_observation_provider(
         roots,
         policy,

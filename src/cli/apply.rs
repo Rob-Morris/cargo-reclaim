@@ -327,6 +327,7 @@ fn apply_json_document(report: &ApplyReport, command_label: &str) -> serde_json:
 
 pub(super) fn apply_status_label(status: ApplyEntryStatus) -> &'static str {
     match status {
+        ApplyEntryStatus::SkipLocked => "skip_locked",
         ApplyEntryStatus::WouldDelete => "would_delete",
         ApplyEntryStatus::Deleted => "deleted",
         ApplyEntryStatus::NotPlannedForDeletion => "not_planned_for_deletion",

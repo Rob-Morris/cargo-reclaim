@@ -17,9 +17,9 @@ use crate::scanner::ScannerOptions;
 
 use super::PERSISTED_PLAN_SCHEMA_VERSION;
 use super::error::{PlanPersistenceError, PlanPersistenceResult};
-use super::fingerprint_path;
 use super::id::PlanId;
 use super::time::PersistedTimestamp;
+use super::{fingerprint_cache_metadata, fingerprint_path};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedPlan {
@@ -499,7 +499,15 @@ fn persist_plan_with_options(
 }
 
 fn content_fingerprint_for_entry(entry: &PlanEntry) -> PlanPersistenceResult<Option<String>> {
-    if !requires_content_fingerprint(entry) {
+    let cache_metadata = matches!(
+        entry.artifact_class,
+        ArtifactClass::Incremental | ArtifactClass::StaleIncremental
+    ) && entry.snapshot.path_kind == PathKind::Directory
+        && matches!(
+            entry.action,
+            PlanAction::Delete | PlanAction::RequiresConfirmation
+        );
+    if !cache_metadata && !requires_content_fingerprint(entry) {
         return Ok(None);
     }
 
@@ -508,7 +516,11 @@ fn content_fingerprint_for_entry(entry: &PlanEntry) -> PlanPersistenceResult<Opt
         path: path.clone(),
         message: error.to_string(),
     })?;
-    Ok(Some(fingerprint_path(path, &metadata)?))
+    Ok(Some(if cache_metadata {
+        fingerprint_cache_metadata(path, &metadata)?
+    } else {
+        fingerprint_path(path, &metadata)?
+    }))
 }
 
 fn requires_content_fingerprint(entry: &PlanEntry) -> bool {

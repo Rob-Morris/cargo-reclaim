@@ -1,4 +1,5 @@
 mod activity;
+mod cargo_lock;
 mod report;
 mod revalidate;
 
@@ -6,10 +7,12 @@ pub use report::{ApplyEntryResult, ApplyEntryStatus, ApplyReport, ApplyTotals};
 
 use std::time::SystemTime;
 
-use crate::persistence::{PersistedPlan, PlanPersistenceResult, ensure_plan_usable};
+use crate::persistence::{
+    PersistedPlan, PersistedPlanEntry, PlanPersistenceResult, ensure_plan_usable,
+};
 
 use self::activity::ApplyActivity;
-use self::revalidate::delete_revalidated_entry;
+use self::revalidate::{delete_revalidated_entry, revalidate_entry};
 
 pub fn validate_persisted_plan_for_apply(
     document: &PersistedPlan,
@@ -60,15 +63,158 @@ fn collect_deleted_entries(
     interrupt_active_build: bool,
 ) -> Vec<ApplyEntryResult> {
     let mut activity = (!interrupt_active_build).then(|| ApplyActivity::new(document, now));
+    let keep_seconds = document
+        .body
+        .invocation
+        .planner_options
+        .recent_write_keep_window_seconds;
     document
         .body
         .plan
         .entries
         .iter()
-        .map(|entry| match &mut activity {
-            Some(activity) => activity.revalidate(entry),
-            None => revalidate::revalidate_entry(entry),
-        })
-        .map(delete_revalidated_entry)
+        .map(|entry| delete_entry(entry, activity.as_mut(), keep_seconds, now))
         .collect()
+}
+
+fn delete_entry(
+    entry: &PersistedPlanEntry,
+    activity: Option<&mut ApplyActivity>,
+    keep_seconds: Option<u64>,
+    now: SystemTime,
+) -> ApplyEntryResult {
+    let needs_cargo_lock = matches!(
+        entry.artifact_class.as_str(),
+        "incremental" | "stale_incremental"
+    );
+    if entry.action != "delete" || entry.requires_confirmation || !needs_cargo_lock {
+        return delete_revalidated_entry(match activity {
+            Some(activity) => activity.revalidate(entry),
+            None => revalidate_entry(entry),
+        });
+    }
+    delete_cache_entry_under_cargo_lock(entry, activity, keep_seconds, now)
+}
+
+/// Caches that Cargo rewrites in place are deleted only while holding the
+/// profile's Cargo lock, so the snapshot revalidated here is the state removed.
+/// Checks that need no lock run first: a redirected path or a target that became
+/// active is reported as a stale plan without creating a lock file.
+fn delete_cache_entry_under_cargo_lock(
+    entry: &PersistedPlanEntry,
+    activity: Option<&mut ApplyActivity>,
+    keep_seconds: Option<u64>,
+    now: SystemTime,
+) -> ApplyEntryResult {
+    let skipped = |status, reason: String| {
+        ApplyEntryResult::new(
+            entry.snapshot.path.clone(),
+            entry.action.clone(),
+            status,
+            entry.snapshot.size_bytes,
+            reason,
+        )
+    };
+    let path = std::path::Path::new(&entry.snapshot.path);
+    if let Err(reason) = crate::path_safety::reject_symlink_ancestors(path) {
+        return skipped(
+            ApplyEntryStatus::SkipStalePlan,
+            format!("skip_stale_plan: {reason}"),
+        );
+    }
+    if let Some(result) = activity.and_then(|activity| activity.activity_skip(entry)) {
+        return result;
+    }
+    let _guard = match cargo_lock::CargoCacheLock::acquire(path) {
+        Ok(guard) => guard,
+        Err(reason) => return skipped(ApplyEntryStatus::SkipLocked, reason),
+    };
+    if let Some(seconds) = keep_seconds {
+        let measurement = crate::inventory::measure_incremental(path);
+        let old_enough = measurement.as_ref().is_ok_and(|(_, newest)| {
+            newest.is_some_and(|modified| {
+                now.duration_since(modified)
+                    .is_ok_and(|age| age >= std::time::Duration::from_secs(seconds))
+            })
+        });
+        if !old_enough {
+            return skipped(
+                ApplyEntryStatus::SkipStalePlan,
+                "skip_stale_plan: incremental cache is unreadable or has recent descendant writes"
+                    .to_string(),
+            );
+        }
+    }
+    delete_revalidated_entry(revalidate_entry(entry))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+    use crate::{
+        ArtifactClass, InventoryOptions, PathKind, PathSnapshot, Plan, PlanAction, PlanCommandKind,
+        PlanEntry, PlanInput, PlanInvocation, PlannerOptions, PolicyKind, SavePlanOptions,
+        ScannerOptions, TargetEvidence, persist_plan,
+    };
+
+    // `interrupt_active_build` waives the target-wide activity recheck, leaving the
+    // under-lock descendant-age check as the only recent-write protection.
+    #[test]
+    fn interrupting_builds_still_rechecks_cache_descendant_age_under_the_lock() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "reclaim_cache_age_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = root.join("target/debug/incremental");
+        fs::create_dir_all(cache.join("session")).unwrap();
+        fs::write(cache.join("session/cache.bin"), b"abc").unwrap();
+        let modified = fs::metadata(&cache).unwrap().modified().ok();
+        let entry = PlanEntry::new(
+            PathSnapshot::with_details(&cache, 3, PathKind::Directory, modified).unwrap(),
+            ArtifactClass::Incremental,
+            TargetEvidence::project_context("Cargo.toml").unwrap(),
+            PlanAction::Delete,
+            "derived intermediate output",
+            false,
+        )
+        .unwrap();
+        let created_at = UNIX_EPOCH + Duration::from_secs(1_000);
+        let planner_options = PlannerOptions {
+            recent_write_keep_window: Some(Duration::from_secs(60)),
+            ..PlannerOptions::default()
+        };
+        let document = persist_plan(
+            &Plan::new(PlanInput::from_root(&root).unwrap(), vec![entry]),
+            SavePlanOptions {
+                created_at,
+                expires_at: created_at + Duration::from_secs(1_000),
+                interactive_selection_modified: false,
+                invocation: PlanInvocation::new(
+                    PlanCommandKind::Plan,
+                    PolicyKind::Conservative,
+                    &ScannerOptions::default(),
+                    &InventoryOptions::default(),
+                    &planner_options,
+                ),
+            },
+        )
+        .unwrap();
+
+        let report =
+            execute_immediate_plan_apply(&document, created_at + Duration::from_secs(100), true)
+                .unwrap();
+
+        let preserved = cache.join("session/cache.bin").exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+        assert!(report.entries[0].reason.contains("descendant writes"));
+        assert!(preserved);
+    }
 }

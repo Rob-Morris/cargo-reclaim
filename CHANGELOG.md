@@ -8,6 +8,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 ## [Unreleased]
 
+### Added
+
+- Incremental-cache apply on Unix and Windows coordinates with Cargo's native profile lock, reports busy/uninspectable scopes as `skip_locked`, and rechecks descendant age while holding the lock. A redirected path or a target that became active after planning is reported as `skip_stale_plan` before the lock is touched. Ordinary Cargo commands need no agent wrapper.
+- `[[background.retention]]` selects shorter cache retention windows under explicit disk-pressure thresholds within a single cleanup cadence. Run logs record the effective window.
+
+### Changed
+
+- Conservative filesystem planning measures aggregate incremental caches without dependency/fingerprint inventory or installed-toolchain hash resolution. Executables, test binaries and other compiled outputs remain outside this automatic cleanup path.
+- Symlink-ancestor rejection accepts the macOS system aliases `/var` and `/tmp` while they resolve to `/private`, in one rule shared by saved-plan revalidation and Cargo lock acquisition.
+
+### Fixed
+
+- Aggregate incremental-cache inventory honors equivalent configured descendant skip paths containing `..`, preserving the entire skipped cache.
+- Finite cache-maintenance guards explicitly release Cargo profile locks on success and validation failure, even when an inherited or duplicated descriptor remains open.
+
 ---
 
 ## [0.6.1] - 2026-11-06

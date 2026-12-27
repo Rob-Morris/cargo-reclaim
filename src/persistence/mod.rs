@@ -16,7 +16,7 @@ pub use document::{
 };
 pub(crate) use document_kind::deserialize_plan_document;
 pub use error::{PlanPersistenceError, PlanPersistenceResult};
-pub(crate) use fingerprint::fingerprint_path;
+pub(crate) use fingerprint::{fingerprint_cache_metadata, fingerprint_path};
 pub use fs::{load_plan_from_path, save_plan_to_path};
 pub use id::PlanId;
 pub use time::PersistedTimestamp;

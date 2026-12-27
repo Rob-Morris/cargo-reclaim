@@ -10,8 +10,18 @@ use super::{PersistedTimestamp, PlanPersistenceError, PlanPersistenceResult};
 
 pub(crate) fn fingerprint_path(path: &Path, metadata: &Metadata) -> PlanPersistenceResult<String> {
     let mut hasher = Sha256::new();
-    fingerprint_path_into(path, Path::new(""), metadata, &mut hasher)?;
+    fingerprint_path_into(path, Path::new(""), metadata, &mut hasher, true)?;
     Ok(format_sha256(&hasher.finalize()))
+}
+
+/// Fingerprint descendant names, kinds, lengths and mtimes without reading cache data.
+pub(crate) fn fingerprint_cache_metadata(
+    path: &Path,
+    metadata: &Metadata,
+) -> PlanPersistenceResult<String> {
+    let mut hasher = Sha256::new();
+    fingerprint_path_into(path, Path::new(""), metadata, &mut hasher, false)?;
+    Ok(format!("metadata-{}", format_sha256(&hasher.finalize())))
 }
 
 fn fingerprint_path_into(
@@ -19,6 +29,7 @@ fn fingerprint_path_into(
     relative_path: &Path,
     metadata: &Metadata,
     hasher: &mut Sha256,
+    include_contents: bool,
 ) -> PlanPersistenceResult<()> {
     let kind = if metadata.file_type().is_symlink() {
         "symlink"
@@ -43,7 +54,7 @@ fn fingerprint_path_into(
     }
     hasher.update([0]);
 
-    if metadata.is_file() {
+    if metadata.is_file() && include_contents {
         let mut file = fs::File::open(path).map_err(|error| io_error(path, error))?;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
@@ -79,7 +90,13 @@ fn fingerprint_path_into(
             };
             let child_metadata =
                 fs::symlink_metadata(&child_path).map_err(|error| io_error(&child_path, error))?;
-            fingerprint_path_into(&child_path, &child_relative_path, &child_metadata, hasher)?;
+            fingerprint_path_into(
+                &child_path,
+                &child_relative_path,
+                &child_metadata,
+                hasher,
+                include_contents,
+            )?;
         }
     }
 

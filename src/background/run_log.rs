@@ -239,6 +239,8 @@ impl BackgroundTriggerReasonSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundPlanSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_write_keep_window_seconds: Option<u64>,
     pub plan_id: Option<String>,
     pub policy: String,
     pub totals: BackgroundPlanTotals,
@@ -259,6 +261,7 @@ impl BackgroundPlanSummary {
 
     fn from_totals(policy: PolicyKind, plan_id: Option<String>, totals: PlanTotals) -> Self {
         Self {
+            recent_write_keep_window_seconds: None,
             plan_id,
             policy: policy_label(policy).to_owned(),
             totals: BackgroundPlanTotals::from_plan_totals(totals),
@@ -331,6 +334,7 @@ impl BackgroundApplySummary {
                     matches!(
                         entry.status,
                         ApplyEntryStatus::Deleted
+                            | ApplyEntryStatus::SkipLocked
                             | ApplyEntryStatus::DeleteFailed
                             | ApplyEntryStatus::SkipStalePlan
                     )
@@ -496,6 +500,7 @@ fn watcher_decision_state_label(state: WatcherDecisionState) -> &'static str {
 
 fn apply_entry_status_label(status: ApplyEntryStatus) -> &'static str {
     match status {
+        ApplyEntryStatus::SkipLocked => "skip_locked",
         ApplyEntryStatus::WouldDelete => "would_delete",
         ApplyEntryStatus::Deleted => "deleted",
         ApplyEntryStatus::NotPlannedForDeletion => "not_planned_for_deletion",

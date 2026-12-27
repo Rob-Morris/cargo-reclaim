@@ -135,6 +135,32 @@ kill_active_builds = true
 A trigger without a `policy` key uses `[scheduler].policy`.
 The emergency trigger deliberately breaks builds. A broken build costs less than a full disk.
 
+## Pressure retention
+
+One trigger can keep a generous window in normal conditions and a shorter one when the disk fills, without running more often:
+
+```toml
+[planner]
+recent_write_keep_window = "48h"
+
+[[background.trigger]]
+every = "1h"
+max_target_size = "20 GiB"
+min_free_disk = "100 GiB"
+
+[[background.retention]]
+min_free_disk = "40 GiB"
+recent_write_keep_window = "4h"
+
+[[background.retention]]
+min_free_disk = "20 GiB"
+recent_write_keep_window = "45m"
+```
+
+With 30 GiB free this run uses a 4-hour window. Below 20 GiB it uses 45 minutes.
+The run log records the window each run used.
+A tier changes only the keep window. It does not change the policy, the classes a policy can delete, or active build protection.
+
 ## State retention
 
 Every cycle writes a plan snapshot, and every terminal `apply` writes a report.

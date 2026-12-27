@@ -76,6 +76,15 @@ under the lock without hashing cache file contents, and rechecks descendant age
 there even when a disruptive trigger waived target-wide protection. Legacy saved
 incremental-directory plans without a fingerprint require regeneration.
 
+One target that cannot be read does not stop the others. A read error while
+inventorying a target is recorded as a `read_error` skipped path and planning
+continues. Only the cache directory itself must be a real directory: a symlink
+inside a cache is measured as the link, by planning, by the saved fingerprint
+and by the deleted-bytes count alike, and deletion removes the link without
+following it. A path that vanishes between planning and saving is saved without
+a fingerprint, and apply refuses an entry of these classes whose fingerprint is
+missing, so it can never be deleted even if the path reappears.
+
 Deleting a cache costs a full recompile of the crate, so caches keep every
 activity protection: an observed Cargo or rustc process, or a write inside the
 keep window anywhere in the target, preserves them.

@@ -310,124 +310,104 @@ fn build_plan_from_scan_items_with_active_observation_impl(
         if policy == PolicyKind::Conservative
             && planner_options.whole_target_mode == WholeTargetMode::Off
         {
-            match crate::inventory::incremental_candidates(
-                &target_candidate.path,
-                &evidence,
-                &target_context,
-                &inventory_options,
-            ) {
-                Ok(mut target_candidates) => {
-                    // Apply refuses these classes while anything in the target
-                    // has a recent write, so planning asks the same question.
-                    // A walk that fails, as when a build removes a file under
-                    // it, is itself a sign of activity.
-                    if let Some(window) = planner_options.recent_write_keep_window
-                        && !planner_options.interrupt_active_build
-                        && !target_candidates.is_empty()
-                        && crate::inventory::target_has_recent_write(
-                            &target_candidate.path,
-                            &inventory_options.skipped_paths,
-                            now,
-                            window,
-                        )
-                        .unwrap_or(true)
-                    {
-                        for candidate in &mut target_candidates {
-                            candidate.target_newest_modified = Some(now);
-                        }
-                    }
-                    candidates.extend(target_candidates);
-                }
-                Err(error) => {
-                    if !push_vanished_inventory_skip(&error, &mut skipped_paths)? {
-                        return Err(error);
+            if let Some(mut target_candidates) = or_skip_target(
+                crate::inventory::incremental_candidates(
+                    &target_candidate.path,
+                    &evidence,
+                    &target_context,
+                    &inventory_options,
+                ),
+                &mut skipped_paths,
+            )? {
+                // Apply refuses these classes while anything in the target
+                // has a recent write, so planning asks the same question.
+                // A walk that fails, as when a build removes a file under
+                // it, is itself a sign of activity.
+                if let Some(window) = planner_options.recent_write_keep_window
+                    && !planner_options.interrupt_active_build
+                    && !target_candidates.is_empty()
+                    && crate::inventory::target_has_recent_write(
+                        &target_candidate.path,
+                        &inventory_options.skipped_paths,
+                        now,
+                        window,
+                    )
+                    .unwrap_or(true)
+                {
+                    for candidate in &mut target_candidates {
+                        candidate.target_newest_modified = Some(now);
                     }
                 }
+                candidates.extend(target_candidates);
             }
-            candidates.extend(
+            if let Some(groups) = or_skip_target(
                 crate::inventory::superseded_object_groups(
                     &target_candidate.path,
                     &evidence,
                     &target_context,
                     &inventory_options,
-                )?
-                .into_iter()
-                .map(|group| group.candidate),
-            );
+                ),
+                &mut skipped_paths,
+            )? {
+                candidates.extend(groups.into_iter().map(|group| group.candidate));
+            }
             continue;
         }
 
         if planner_options.whole_target_mode == WholeTargetMode::Off
             || has_skipped_descendant(&target_candidate.path, &inventory_options)
         {
-            let mut target_candidates = match planner_candidates_from_target_root_with_context(
-                &target_candidate.path,
-                evidence.clone(),
-                target_context.clone(),
-                &inventory_options,
-            ) {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    if push_vanished_inventory_skip(&error, &mut skipped_paths)? {
-                        continue;
-                    }
-                    return Err(error);
-                }
+            let Some(mut target_candidates) = or_skip_target(
+                planner_candidates_from_target_root_with_context(
+                    &target_candidate.path,
+                    evidence.clone(),
+                    target_context.clone(),
+                    &inventory_options,
+                ),
+                &mut skipped_paths,
+            )?
+            else {
+                continue;
             };
-            match append_fingerprint_group_candidates(
+            let appended = append_fingerprint_group_candidates(
                 &target_candidate.path,
                 &evidence,
                 &target_context,
                 &inventory_options,
                 &planner_options.keep_rustc_hashes,
                 &mut target_candidates,
-            ) {
-                Ok(()) => {}
-                Err(error) => {
-                    if push_vanished_inventory_skip(&error, &mut skipped_paths)? {
-                        continue;
-                    }
-                    return Err(error);
-                }
+            )
+            .and_then(|()| {
+                append_stale_deps_candidates(
+                    &target_candidate.path,
+                    &evidence,
+                    &target_context,
+                    &inventory_options,
+                    &planner_options.keep_rustc_hashes,
+                    &mut target_candidates,
+                )
+            })
+            .and_then(|()| {
+                append_stale_incremental_candidates(
+                    &target_candidate.path,
+                    &evidence,
+                    &target_context,
+                    &inventory_options,
+                    &mut target_candidates,
+                )
+            })
+            .and_then(|()| {
+                crate::inventory::append_superseded_object_candidates(
+                    &target_candidate.path,
+                    &evidence,
+                    &target_context,
+                    &inventory_options,
+                    &mut target_candidates,
+                )
+            });
+            if or_skip_target(appended, &mut skipped_paths)?.is_none() {
+                continue;
             }
-            match append_stale_deps_candidates(
-                &target_candidate.path,
-                &evidence,
-                &target_context,
-                &inventory_options,
-                &planner_options.keep_rustc_hashes,
-                &mut target_candidates,
-            ) {
-                Ok(()) => {}
-                Err(error) => {
-                    if push_vanished_inventory_skip(&error, &mut skipped_paths)? {
-                        continue;
-                    }
-                    return Err(error);
-                }
-            }
-            match append_stale_incremental_candidates(
-                &target_candidate.path,
-                &evidence,
-                &target_context,
-                &inventory_options,
-                &mut target_candidates,
-            ) {
-                Ok(()) => {}
-                Err(error) => {
-                    if push_vanished_inventory_skip(&error, &mut skipped_paths)? {
-                        continue;
-                    }
-                    return Err(error);
-                }
-            }
-            crate::inventory::append_superseded_object_candidates(
-                &target_candidate.path,
-                &evidence,
-                &target_context,
-                &inventory_options,
-                &mut target_candidates,
-            )?;
             // A build writes into its target continuously, so the newest artifact
             // mtime across the whole target is a race-free signal of an active
             // build — unlike the point-in-time process scan, which can be sampled
@@ -445,14 +425,12 @@ fn build_plan_from_scan_items_with_active_observation_impl(
             }
             candidates.extend(target_candidates);
         } else {
-            let snapshot = match snapshot_path(&target_candidate.path, &inventory_options) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    if push_vanished_inventory_skip(&error, &mut skipped_paths)? {
-                        continue;
-                    }
-                    return Err(error);
-                }
+            let Some(snapshot) = or_skip_target(
+                snapshot_path(&target_candidate.path, &inventory_options),
+                &mut skipped_paths,
+            )?
+            else {
+                continue;
             };
             candidates.push(
                 PlannerCandidate::new(snapshot, ArtifactClass::WholeTarget, evidence)
@@ -476,20 +454,31 @@ fn build_plan_from_scan_items_with_active_observation_impl(
     ))
 }
 
-fn push_vanished_inventory_skip(
-    error: &ReclaimError,
+/// One target that cannot be read must not stop the plan for every other
+/// target. Its failure is recorded as a skipped path and `None` is returned.
+/// Errors that are not about reading the target still fail the plan.
+fn or_skip_target<T>(
+    result: ReclaimResult<T>,
     skipped_paths: &mut Vec<PlanSkip>,
-) -> ReclaimResult<bool> {
-    let ReclaimError::MissingInventoryPath { path } = error else {
-        return Ok(false);
+) -> ReclaimResult<Option<T>> {
+    let error = match result {
+        Ok(value) => return Ok(Some(value)),
+        Err(error) => error,
     };
-
-    skipped_paths.push(PlanSkip::new(
-        path.clone(),
-        PlanSkipReason::VanishedDuringInventory,
-        Some("path vanished while building the cleanup plan; this usually means an active build changed target contents".to_string()),
-    )?);
-    Ok(true)
+    let (path, reason, message) = match &error {
+        ReclaimError::MissingInventoryPath { path } => (
+            path,
+            PlanSkipReason::VanishedDuringInventory,
+            "path vanished while building the cleanup plan; this usually means an active build changed target contents".to_string(),
+        ),
+        ReclaimError::InventoryRead { path, .. }
+        | ReclaimError::InventorySymlinkNotFollowed { path } => {
+            (path, PlanSkipReason::ReadError, error.to_string())
+        }
+        _ => return Err(error),
+    };
+    skipped_paths.push(PlanSkip::new(path.clone(), reason, Some(message))?);
+    Ok(None)
 }
 
 fn plan_skip_from_scan_skip(skip: ScanSkip) -> ReclaimResult<PlanSkip> {

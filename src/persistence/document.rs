@@ -498,7 +498,24 @@ fn persist_plan_with_options(
     })
 }
 
+/// A path can vanish between planning and saving, most often because a build
+/// removed it. That must not fail the save for every other entry, so the entry
+/// is saved without a fingerprint. Apply refuses every entry this function
+/// would have fingerprinted when its fingerprint is missing (superseded object
+/// groups, cache directories, and files of the classes below), so such an entry
+/// can never be deleted, even if the path reappears.
 fn content_fingerprint_for_entry(entry: &PlanEntry) -> PlanPersistenceResult<Option<String>> {
+    match fingerprint_entry(entry) {
+        Err(PlanPersistenceError::Io { path, .. }) if is_missing(&path) => Ok(None),
+        result => result,
+    }
+}
+
+fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn fingerprint_entry(entry: &PlanEntry) -> PlanPersistenceResult<Option<String>> {
     let planned_for_deletion = matches!(
         entry.action,
         PlanAction::Delete | PlanAction::RequiresConfirmation

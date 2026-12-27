@@ -55,33 +55,39 @@ fn cache_candidate(
 
 /// The bytes deleting the cache frees and its newest descendant write. Objects
 /// the cache shares with an output directory through hard links survive it.
+///
+/// Only the cache itself must be a real directory. Deletion removes a link
+/// inside it without following it, so such a link is measured as the link, as
+/// the saved fingerprint and the deleted-bytes count also do.
 pub(crate) fn measure_incremental(path: &Path) -> ReclaimResult<(u64, Option<SystemTime>)> {
-    let mut links = LinkTally::default();
-    let (bytes, newest) = measure_cache_path(path, &mut links)?;
-    Ok((bytes.saturating_sub(links.surviving_bytes()), newest))
-}
-
-fn measure_cache_path(
-    path: &Path,
-    links: &mut LinkTally,
-) -> ReclaimResult<(u64, Option<SystemTime>)> {
     let metadata = fs::symlink_metadata(path).map_err(|error| read_error(path, error))?;
     if metadata.file_type().is_symlink() {
         return Err(ReclaimError::InventorySymlinkNotFollowed {
             path: path.to_path_buf(),
         });
     }
+    let mut links = LinkTally::default();
+    let (bytes, newest) = measure_cache_path(path, &metadata, &mut links)?;
+    Ok((bytes.saturating_sub(links.surviving_bytes()), newest))
+}
+
+fn measure_cache_path(
+    path: &Path,
+    metadata: &fs::Metadata,
+    links: &mut LinkTally,
+) -> ReclaimResult<(u64, Option<SystemTime>)> {
     let mut newest = metadata.modified().ok();
     if metadata.is_file() {
-        return Ok((links.count(&metadata), newest));
+        return Ok((links.count(metadata), newest));
     }
     if !metadata.is_dir() {
         return Ok((metadata.len(), newest));
     }
     let mut total = 0_u64;
     for entry in fs::read_dir(path).map_err(|error| read_error(path, error))? {
-        let entry = entry.map_err(|error| read_error(path, error))?;
-        let (bytes, modified) = measure_cache_path(&entry.path(), links)?;
+        let child = entry.map_err(|error| read_error(path, error))?.path();
+        let metadata = fs::symlink_metadata(&child).map_err(|error| read_error(&child, error))?;
+        let (bytes, modified) = measure_cache_path(&child, &metadata, links)?;
         total = total.saturating_add(bytes);
         newest = newest.max(modified);
     }

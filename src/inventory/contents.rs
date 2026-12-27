@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::cargo_layout::has_build_units;
 use crate::classifier::classify_target_relative_path;
 use crate::error::{ReclaimError, ReclaimResult};
 use crate::model::{ArtifactClass, TargetEvidence};
@@ -103,11 +104,11 @@ fn collect_child_candidates(
     let artifact_class = classify_target_relative_path(&child_path);
     if !options.deep_target_scan && metadata.is_dir() && should_emit_shallow_candidate(&child_path)
     {
-        candidates.push(planner_candidate_from_target_relative_path_with_context(
+        candidates.push(classified_candidate(
             target_root,
             child_path,
-            evidence.clone(),
-            target_context.clone(),
+            evidence,
+            target_context,
             options,
         )?);
         return Ok(());
@@ -116,11 +117,11 @@ fn collect_child_candidates(
     if metadata.is_file()
         || (artifact_class != ArtifactClass::Unknown && artifact_class != ArtifactClass::Deps)
     {
-        candidates.push(planner_candidate_from_target_relative_path_with_context(
+        candidates.push(classified_candidate(
             target_root,
             child_path,
-            evidence.clone(),
-            target_context.clone(),
+            evidence,
+            target_context,
             options,
         )?);
         return Ok(());
@@ -169,6 +170,32 @@ fn collect_child_candidates(
     }
 
     Ok(())
+}
+
+/// The classifier works from the path alone, and `build/<package>` means two
+/// different things: build-script output in the old layout, and every compiled
+/// output of the package in the unit layout. Only the directory's contents tell
+/// them apart. A directory that cannot be inspected is treated as holding units.
+fn classified_candidate(
+    target_root: &Path,
+    child_path: PathBuf,
+    evidence: &TargetEvidence,
+    target_context: &TargetContext,
+    options: &InventoryOptions,
+) -> ReclaimResult<PlannerCandidate> {
+    let mut candidate = planner_candidate_from_target_relative_path_with_context(
+        target_root,
+        child_path,
+        evidence.clone(),
+        target_context.clone(),
+        options,
+    )?;
+    if candidate.artifact_class == ArtifactClass::BuildScripts
+        && has_build_units(&candidate.snapshot.path).unwrap_or(true)
+    {
+        candidate.artifact_class = ArtifactClass::BuildUnits;
+    }
+    Ok(candidate)
 }
 
 fn should_emit_shallow_candidate(child_path: &Path) -> bool {

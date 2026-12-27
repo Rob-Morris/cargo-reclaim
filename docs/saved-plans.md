@@ -42,6 +42,7 @@ A build between planning and apply adds a set, so the entry becomes stale and th
 
 Entries for `incremental`, `stale_incremental`, and `superseded_objects` are deleted while apply holds Cargo's profile lock.
 An entry whose profile is busy has the status `skip_locked`.
+Apply also refuses a `build_scripts` entry whose directory holds build units of Cargo's unit layout.
 
 ## Review and edit a plan
 

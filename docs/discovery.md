@@ -33,6 +33,7 @@ The planner preserves these outputs unless whole-target cleanup is requested:
 - Docs and packages.
 - Timings.
 - Unknown artifacts.
+- `build/<package>` directories in Cargo's unit layout, which hold compiled outputs.
 - Whole target directories.
 
 Whole-target cleanup is a separate step. Pass `--whole-target delete` to plan it. The `delete` mode requires the `aggressive` policy.

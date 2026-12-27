@@ -12,6 +12,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// True when `package_dir` (`<profile>/build/<package>`) holds unit-layout build
+/// units. In the old layout the same position is a `build/<package>-<hash>/`
+/// build-script bucket with no intermediate hash directory.
+pub(crate) fn has_build_units(package_dir: &Path) -> io::Result<bool> {
+    Ok(!unit_directories(package_dir)?.is_empty())
+}
+
 /// The old layout's directories shared by every crate's compiled output.
 const SHARED_OUTPUT_DIRECTORIES: [&str; 2] = ["deps", "examples"];
 
@@ -131,6 +138,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn unit_layout_is_recognised_by_hash_directories_with_unit_contents() {
+        let fixture = Fixture::new("units");
+        let package = fixture.0.join("debug/build/serde");
+        fs::create_dir_all(package.join("0123456789abcdef/out")).unwrap();
+        assert!(has_build_units(&package).unwrap());
+    }
+
+    #[test]
+    fn old_build_script_buckets_are_not_units() {
+        let fixture = Fixture::new("buckets");
+        let bucket = fixture.0.join("debug/build/serde-0123456789abcdef");
+        fs::create_dir_all(bucket.join("out")).unwrap();
+        fs::write(bucket.join("output"), "cargo:rerun-if-changed=build.rs").unwrap();
+        assert!(!has_build_units(&bucket).unwrap());
+        // A build script may create any directory name beneath `out/`.
+        fs::create_dir_all(bucket.join("out/0123456789abcdef/out")).unwrap();
+        assert!(!has_build_units(&bucket).unwrap());
+        assert!(!has_build_units(&fixture.0.join("debug/build/missing")).unwrap());
     }
 
     #[test]

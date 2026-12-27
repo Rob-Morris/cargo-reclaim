@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 - `superseded_objects`: a new artifact class for the object sets that earlier incremental compilations leave behind (`<crate>-<hash>.<unit>.<session>.rcgu.o`). Every recompile writes a new set and nothing removes the old ones, which on a busy project is most of the target. The class is removable under `conservative` and every broader deleting policy, in both the old `deps/` layout and Cargo's unit layout (`build/<package>/<hash>/out/`). A plan carries one entry per directory, not one per file. A set is kept when it holds the most recently compiled object, when a linked output of the crate beside it names it, or when every object in it is a hard link to a kept object. Requires Unix; other platforms report nothing for this class.
 - Superseded-object apply holds the profile's `.cargo-lock` through revalidation and deletion, re-derives the superseded files under the lock, and deletes only when they match the plan exactly. A busy profile is `skip_locked`. Because of the lock and the keep rule, this class alone is exempt from the target-wide process and recent-write protections, so it is reclaimed in projects under active development.
+- `build_units`: a preserved class for `build/<package>` directories in Cargo's unit layout. Layout detection is adapted from Li0k's fork (commit `dfa63a7`).
 - Incremental-cache apply on Unix and Windows coordinates with Cargo's native profile lock, reports busy/uninspectable scopes as `skip_locked`, and rechecks descendant age while holding the lock. A redirected path or a target that became active after planning is reported as `skip_stale_plan` before the lock is touched. Ordinary Cargo commands need no agent wrapper.
 - `[[background.retention]]` selects shorter cache retention windows under explicit disk-pressure thresholds within a single cleanup cadence. Run logs record the effective window.
 
@@ -23,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 ### Fixed
 
+- `balanced`, `aggressive`, `sweep` and `custom` classified every `build/<package>` directory as `build_scripts` and planned it for deletion. In Cargo's unit layout that directory holds the package's compiled outputs, so a plan deleted compiled dependencies. Those directories are now preserved, and apply refuses a saved `build_scripts` entry whose directory holds build units. Old-layout build-script output stays removable, and whole-target deletion is unchanged.
 - Aggregate incremental-cache inventory honors equivalent configured descendant skip paths containing `..`, preserving the entire skipped cache.
 - Finite cache-maintenance guards explicitly release Cargo profile locks on success and validation failure, even when an inherited or duplicated descriptor remains open.
 

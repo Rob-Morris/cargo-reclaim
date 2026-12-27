@@ -78,6 +78,15 @@ fn decide_candidate(
         );
     }
 
+    if artifact_class == ArtifactClass::BuildUnits {
+        return PlanEntry::preserved(
+            snapshot,
+            artifact_class,
+            evidence,
+            "Cargo's unit layout keeps compiled outputs here; only whole-target deletion removes them",
+        );
+    }
+
     if policy.is_protected_output(artifact_class) {
         return PlanEntry::preserved(
             snapshot,

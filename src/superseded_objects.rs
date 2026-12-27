@@ -22,6 +22,7 @@
 
 /// Distinguishes this group fingerprint from the per-path fingerprints of other
 /// artifact classes, which describe a path that is deleted whole.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const FINGERPRINT_PREFIX: &str = "superseded-objects-";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

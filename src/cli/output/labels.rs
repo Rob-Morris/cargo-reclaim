@@ -30,6 +30,7 @@ pub(super) fn artifact_label(artifact_class: ArtifactClass) -> &'static str {
         ArtifactClass::Incremental => "incremental",
         ArtifactClass::Deps => "deps",
         ArtifactClass::BuildScripts => "build_scripts",
+        ArtifactClass::BuildUnits => "build_units",
         ArtifactClass::Fingerprint => "fingerprint",
         ArtifactClass::Docs => "docs",
         ArtifactClass::Package => "package",
@@ -105,6 +106,7 @@ mod tests {
         assert_eq!(artifact_label(ArtifactClass::Incremental), "incremental");
         assert_eq!(artifact_label(ArtifactClass::Deps), "deps");
         assert_eq!(artifact_label(ArtifactClass::BuildScripts), "build_scripts");
+        assert_eq!(artifact_label(ArtifactClass::BuildUnits), "build_units");
         assert_eq!(artifact_label(ArtifactClass::Fingerprint), "fingerprint");
         assert_eq!(artifact_label(ArtifactClass::Docs), "docs");
         assert_eq!(artifact_label(ArtifactClass::Package), "package");

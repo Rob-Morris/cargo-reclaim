@@ -297,6 +297,9 @@ pub enum ArtifactClass {
     Incremental,
     Deps,
     BuildScripts,
+    /// A `build/<package>` directory in Cargo's unit layout. It holds the
+    /// package's compiled outputs, not only build-script output.
+    BuildUnits,
     Fingerprint,
     Docs,
     Package,
@@ -325,6 +328,7 @@ impl ArtifactClass {
             Self::Incremental => "incremental",
             Self::Deps => "deps",
             Self::BuildScripts => "build_scripts",
+            Self::BuildUnits => "build_units",
             Self::Fingerprint => "fingerprint",
             Self::Docs => "docs",
             Self::Package => "package",

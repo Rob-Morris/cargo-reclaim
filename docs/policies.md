@@ -30,6 +30,7 @@ The `balanced`, `aggressive`, and `custom` policies delete these classes:
 - `dep_info`
 - `object_metadata`
 
+`build_scripts` covers build-script output in the old layout, `build/<package>-<hash>/`.
 `deps_output` entries delete only when `recent_write_keep_window` is set.
 `sweep` adds `final_executable`, `final_library`, `final_rlib`, and `final_wasm` after the age gate.
 
@@ -45,9 +46,16 @@ These outputs stay protected under every policy except whole-target deletion:
 - `final_library`
 - `final_rlib`
 - `final_wasm`
+- `build_units`
 - `unknown`
 
 `sweep` releases the four `final_*` classes once they pass the age gate.
+
+`build_units` is a `build/<package>` directory in Cargo's unit layout, where each build unit lives in `build/<package>/<unit hash>/`.
+That directory holds the package's compiled outputs, not only build-script output, so no policy deletes it.
+In this layout the `stale_deps`, `deps_output`, and `fingerprint` classes find nothing, because the files they describe sit inside build units.
+The `final_*` outputs at the profile root are copies of files inside build units. `sweep` can remove those copies, not the originals.
+Whole-target deletion still removes everything.
 A target with only name-based evidence requires confirmation. Pass `--allow-name-only-targets` to include such targets as confirmation-only. The planner does not delete it automatically.
 
 ## Superseded object sets

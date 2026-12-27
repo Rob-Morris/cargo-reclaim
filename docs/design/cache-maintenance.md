@@ -145,6 +145,18 @@ bound and the bytes reported at apply are exact for each deletion in turn. A
 single-file entry still records the file's length, which apply compares to
 detect a changed file. Non-Unix platforms count every directory entry.
 
+## Cargo's unit layout
+
+Cargo 1.100 was observed placing each build unit in
+`<profile>/build/<package>/<unit hash>/` with `out/`, `fingerprint/` and `run/`
+beneath, with no `deps/` or `.fingerprint/`. The path classifier labels
+`build/<package>` as build-script output, which is right only for the old
+`build/<package>-<hash>/` buckets. Inventory inspects the directory and reports
+unit-layout directories as `build_units`, which no policy deletes; apply repeats
+the inspection for saved `build_scripts` entries. Whole-target deletion and
+superseded-object cleanup inside `out/` are unaffected. Detection is adapted
+from Li0k's fork (commit `dfa63a7`).
+
 ## Pressure retention
 
 An hourly trigger can select a shorter recent-write window from explicit
@@ -166,4 +178,5 @@ isolation, read-only validation, duplicate-descriptor lock release, normalized
 descendant skips, conservative output preservation, retention-tier selection,
 both layouts, the dropped-unit mtime hazard, clock regression with a referenced
 set, references that straddle a read boundary, hard-link counting for target
-sizes, candidates and deleted bytes.
+sizes, candidates and deleted bytes, and unit-layout preservation at plan and
+apply.

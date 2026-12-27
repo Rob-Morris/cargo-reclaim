@@ -14,6 +14,7 @@ const CANONICAL_ARTIFACT_CLASSES: &[&str] = &[
     "incremental",
     "deps",
     "build_scripts",
+    "build_units",
     "fingerprint",
     "docs",
     "package",

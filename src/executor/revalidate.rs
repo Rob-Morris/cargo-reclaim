@@ -1,6 +1,7 @@
 use std::fs::{self, Metadata};
 use std::path::{Component, Path, PathBuf};
 
+use crate::cargo_layout::has_build_units;
 use crate::link_tally::LinkTally;
 use crate::persistence::{
     PersistedPathSnapshot, PersistedPlanEntry, PersistedTimestamp, fingerprint_cache_metadata,
@@ -80,6 +81,17 @@ pub(super) fn delete_revalidated_entry(entry: ApplyEntryResult) -> ApplyEntryRes
 fn revalidate_entry_snapshot(entry: &PersistedPlanEntry) -> Result<(), String> {
     if entry.artifact_class == super::superseded::ARTIFACT_CLASS {
         return super::superseded::revalidate(entry).map(|_| ());
+    }
+    // Only planning that inspects the directory may offer `build/<package>` for
+    // deletion. A plan saved before the unit layout was recognised, or edited to
+    // select a preserved entry, must not remove compiled outputs.
+    if entry.artifact_class == "build_units"
+        || (entry.artifact_class == "build_scripts"
+            && has_build_units(Path::new(&entry.snapshot.path)).unwrap_or(true))
+    {
+        return Err(
+            "skip_stale_plan: directory holds compiled outputs in Cargo's unit layout".to_string(),
+        );
     }
     if matches!(
         entry.artifact_class.as_str(),

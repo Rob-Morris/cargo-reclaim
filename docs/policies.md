@@ -84,8 +84,10 @@ cargo-reclaim keeps a set when any of these is true:
 
 Modification times alone do not identify the current set. A compile that reuses every unit links the existing objects, so the newest set can have older timestamps than a superseded one. The third rule covers that case.
 
-Deleting these sets does not make Cargo rebuild anything, and no binary loses debug information.
-A binary refers to its own crate's objects, which are kept, and to members of library `.rlib` files, never to a library's loose objects.
+Deleting these sets does not make Cargo rebuild anything.
+A binary left where Cargo linked it keeps its debug information. It refers to its own crate's objects, which are kept, and to members of library `.rlib` files, never to a library's loose objects.
+A copy of an older build that you keep elsewhere can lose its debug information on macOS, where the debug information stays in the object files. After a later build replaces the binary in the target directory, nothing there names the copy's objects, and they become superseded.
+Run `dsymutil` on a binary before you copy it out if you need to debug the copy later.
 
 This class needs file identity and link counts, so it reports nothing on non-Unix platforms.
 Sets that cost no disk space are left in place, so their directory entries accumulate.

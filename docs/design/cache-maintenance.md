@@ -27,6 +27,12 @@ Which file excludes a build depends on the Cargo version and layout:
 | 1.97 and later | default | `.cargo-lock`, shared, and `.cargo-build-lock`, exclusive |
 | 1.97 and later | separate `build.build-dir` | `.cargo-build-lock`, exclusive, and no `.cargo-lock` at all |
 
+Cargo 1.97 and later also hold `.cargo-artifact-lock` beside the final
+artifacts. cargo-reclaim does not take it: with a separate build directory it is
+not in the profile that holds the caches. The table was observed with Cargo
+1.95.0, 1.97.0, 1.99.1 and 1.100.1 by `tests/real_cargo_locks.rs`, which prints
+the lock files a held build leaves and how each is held.
+
 cargo-reclaim therefore takes both `.cargo-build-lock` and `.cargo-lock`,
 exclusively, and applies the regular-file, symlink and identity checks to each.
 When only one exists it creates the other. Locking only the files that exist is
@@ -35,6 +41,12 @@ free while a newer Cargo builds there under `.cargo-build-lock`. A profile with
 neither file is reported as `skip_locked` and nothing is created, because
 nothing shows that Cargo locks that directory. If the second lock cannot be
 taken, the first is released.
+
+The locks are held for one entry at a time: one cache, or the superseded objects
+of one directory. A Cargo build that starts meanwhile waits on its own lock for
+that long and then proceeds; it gets in between two entries. Deleting 20,224
+superseded objects from one directory held the locks for 2.4 to 6.2 seconds on a
+busy Mac. There is no cap on the hold.
 
 The profile is resolved from the entry's path: the parent of an `incremental`
 ancestor that holds either lock file for a cache, and the parent of `deps/`,
@@ -137,18 +149,26 @@ three grounds:
 
 - No later compile, link or fingerprint check reads an earlier session's set.
   rustc links only the set it just wrote, and Cargo does not track these files.
-- The keep rule preserves everything a debugger can still resolve. A binary's
-  debug map points at its own crate's loose objects, which are kept, and at
-  members of library rlibs, never at a library's loose objects. An older binary
-  that was not relinked after a library changed has already lost that library's
-  debug information, because the rlib was overwritten; removing the library's
-  loose sets changes nothing for it.
+- The keep rule preserves everything a debugger can still resolve for a binary
+  left where Cargo linked it. A binary's debug map points at its own crate's
+  loose objects, which are kept because the binary beside them names them, and
+  at members of library rlibs, never at a library's loose objects. An older
+  binary that was not relinked after a library changed has already lost that
+  library's debug information, because the rlib was overwritten; removing the
+  library's loose sets changes nothing for it.
 - Apply holds the profile's Cargo locks while it re-runs the same rule and
   removes the files, so no Cargo build can add or link a set in between.
 
-Deleting a superseded set was observed to leave the build fresh, `dsymutil`
-warnings unchanged, and the next rebuild normal, in both layouts, including
-while builds and cleanup cycles ran concurrently.
+A copy of an older build kept somewhere else is not protected. On macOS its
+debug map names objects in the target directory, and once a later build replaces
+the binary there, nothing in that directory names the copy's set. The set is
+then superseded, and deleting it takes the copy's debug information for its own
+crate. A `.dSYM` bundle made with `dsymutil` before copying carries the debug
+information with the binary.
+
+Deleting superseded sets was observed on macOS to leave the build fresh and the
+next rebuild normal, in both layouts, and to add no `dsymutil` warnings for a
+binary left in place.
 
 ### Plans and apply
 
@@ -222,11 +242,23 @@ builds or automatically reclaim executables, test binaries or dependency outputs
 
 ## Verification
 
-Tests cover cross-process native lock contention for caches and object groups,
-stale-plan changes, lock-file and ancestor symlink substitution, profile/target
-isolation, read-only validation, duplicate-descriptor lock release, normalized
-descendant skips, conservative output preservation, retention-tier selection,
-both layouts, the dropped-unit mtime hazard, clock regression with a referenced
-set, references that straddle a read boundary, hard-link counting for target
-sizes, candidates and deleted bytes, and unit-layout preservation at plan and
-apply.
+`tests/real_cargo_locks.rs` is the cross-process test. It holds a real Cargo
+build open in the middle, in the default layout and with a separate build
+directory, and checks that apply reports `skip_locked` and removes nothing, that
+the build then succeeds, and that the same cleanup goes ahead once Cargo has
+finished. It runs the toolchain that runs the tests; set
+`CARGO_RECLAIM_TEST_TOOLCHAIN` to a toolchain directory to run it against
+another Cargo. It needs Unix and no network.
+
+The other lock tests contend within the test process, through a second handle
+on the lock file. They cover each lock file held alone, a shared holder, a
+profile with no lock file, lock-file and ancestor symlink substitution, a
+replaced lock file, and duplicate-descriptor lock release.
+
+Tests also cover stale-plan changes, profile/target isolation, read-only
+validation, normalized descendant skips, conservative output preservation,
+retention-tier selection and validation, both layouts, the dropped-unit mtime
+hazard, clock regression with a referenced set, references cut by a read
+boundary, unreadable and symlinked linked outputs, hard-link counting for target
+sizes, candidates and deleted bytes, unit-layout preservation at plan and apply,
+and a target that cannot be read beside one that can.

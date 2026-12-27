@@ -10,25 +10,28 @@ use crate::persistence::{
 
 use super::report::{ApplyEntryResult, ApplyEntryStatus};
 
-pub(super) fn revalidate_entry(entry: &PersistedPlanEntry) -> ApplyEntryResult {
-    if entry.action != "delete" {
-        return ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            ApplyEntryStatus::NotPlannedForDeletion,
-            entry.snapshot.size_bytes,
-            "entry is not planned for deletion",
-        );
-    }
+/// The result for an entry the plan does not ask to delete. Deletion paths
+/// check this first, whatever the entry's class.
+pub(super) fn not_planned_for_deletion(entry: &PersistedPlanEntry) -> Option<ApplyEntryResult> {
+    let reason = if entry.action != "delete" {
+        "entry is not planned for deletion"
+    } else if entry.requires_confirmation {
+        "delete entry requires confirmation"
+    } else {
+        return None;
+    };
+    Some(ApplyEntryResult::new(
+        entry.snapshot.path.clone(),
+        entry.action.clone(),
+        ApplyEntryStatus::NotPlannedForDeletion,
+        entry.snapshot.size_bytes,
+        reason,
+    ))
+}
 
-    if entry.requires_confirmation {
-        return ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            ApplyEntryStatus::NotPlannedForDeletion,
-            entry.snapshot.size_bytes,
-            "delete entry requires confirmation",
-        );
+pub(super) fn revalidate_entry(entry: &PersistedPlanEntry) -> ApplyEntryResult {
+    if let Some(result) = not_planned_for_deletion(entry) {
+        return result;
     }
 
     match revalidate_entry_snapshot(entry) {

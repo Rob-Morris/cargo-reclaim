@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cargo_reclaim::{
     ActiveObservation, ApplyEntryStatus, ArtifactClass, CargoTool, InventoryOptions,
-    ObservedCargoProcess, PersistedPlan, Plan, PlanAction, PlanCommandKind, PlanEntry,
+    ObservedCargoProcess, PersistedPlan, Plan, PlanAction, PlanCommandKind, PlanEntry, PlanId,
     PlanInvocation, PlannerOptions, PolicyKind, SavePlanOptions, ScannerOptions,
     build_plan_from_roots_with_active_observation, execute_persisted_plan_apply, persist_plan,
     validate_persisted_plan_for_apply,
@@ -39,6 +39,7 @@ impl Project {
         fs::create_dir_all(&objects)?;
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n")?;
         fs::write(root.join("target/.rustc_info.json"), "{}")?;
+        common::leave_cargo_lock(&root.join("target/debug"))?;
         Ok(Self { root, objects })
     }
 
@@ -244,7 +245,8 @@ fn apply_removes_exactly_the_superseded_set_in_both_layouts() {
         .collect::<Vec<_>>();
         expected.sort();
         assert_eq!(remaining_objects(&project.objects), expected, "{layout}");
-        assert!(project.profile().join(".cargo-lock").is_file());
+        // Either lock file identifies the profile, and apply then takes both.
+        assert!(project.profile().join(".cargo-build-lock").is_file());
     }
 }
 
@@ -299,6 +301,79 @@ fn a_busy_cargo_profile_is_skipped_until_its_lock_is_released() {
     }
 }
 
+// Cargo 1.97 and later with a separate `build.build-dir` leave only
+// `.cargo-build-lock` beside the objects, and hold it while they build.
+#[test]
+fn a_build_holding_only_the_build_lock_is_skipped_until_it_finishes() {
+    use fs2::FileExt;
+    for layout in [OLD_LAYOUT, UNIT_LAYOUT] {
+        let project = Project::new("build_lock", layout)
+            .unwrap()
+            .with_one_superseded_set();
+        fs::remove_file(project.profile().join(".cargo-lock")).unwrap();
+        let build_lock = fs::File::create(project.profile().join(".cargo-build-lock")).unwrap();
+        FileExt::lock_exclusive(&build_lock).unwrap();
+        let document = project.saved_plan();
+
+        let blocked = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+        assert_eq!(blocked.entries[0].status, ApplyEntryStatus::SkipLocked);
+        assert!(blocked.entries[0].reason.contains("busy"), "{layout}");
+        assert_eq!(remaining_objects(&project.objects).len(), 4, "{layout}");
+
+        FileExt::unlock(&build_lock).unwrap();
+        let released = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+        assert_eq!(released.entries[0].status, ApplyEntryStatus::Deleted);
+        assert!(!project.object(UNIT_B, "sess001").exists(), "{layout}");
+    }
+}
+
+#[test]
+fn a_profile_without_a_cargo_lock_file_is_left_alone_and_gains_none() {
+    let project = Project::new("no_lock", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    fs::remove_file(project.profile().join(".cargo-lock")).unwrap();
+
+    let report = execute_persisted_plan_apply(&project.saved_plan(), SystemTime::now()).unwrap();
+
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipLocked);
+    assert_eq!(remaining_objects(&project.objects).len(), 4);
+    assert!(!project.profile().join(".cargo-lock").exists());
+    assert!(!project.profile().join(".cargo-build-lock").exists());
+}
+
+// The entry's path is the object directory itself, so an entry that is not
+// planned for deletion must never reach whole-path deletion.
+#[test]
+fn an_entry_not_planned_for_deletion_leaves_the_object_directory_untouched() {
+    for (action, requires_confirmation) in [
+        ("preserve", false),
+        ("delete", true),
+        ("requires_confirmation", true),
+    ] {
+        let project = Project::new("not_planned", OLD_LAYOUT)
+            .unwrap()
+            .with_one_superseded_set();
+        let mut document = project.saved_plan();
+        let entry = &mut document.body.plan.entries[0];
+        entry.action = action.to_owned();
+        entry.requires_confirmation = requires_confirmation;
+        document.id = PlanId::from_body(&document.body).unwrap();
+
+        let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+        assert_eq!(
+            report.entries[0].status,
+            ApplyEntryStatus::NotPlannedForDeletion,
+            "{action}"
+        );
+        assert_eq!(remaining_objects(&project.objects).len(), 4, "{action}");
+        assert!(!project.profile().join(".cargo-build-lock").exists());
+    }
+}
+
 #[test]
 fn a_build_after_planning_makes_the_plan_stale_and_deletes_nothing() {
     let project = Project::new("stale", OLD_LAYOUT)
@@ -325,7 +400,7 @@ fn validation_reports_the_group_without_locking_or_deleting() {
 
     assert_eq!(report.entries[0].status, ApplyEntryStatus::WouldDelete);
     assert_eq!(remaining_objects(&project.objects).len(), 4);
-    assert!(!project.profile().join(".cargo-lock").exists());
+    assert!(!project.profile().join(".cargo-build-lock").exists());
 }
 
 #[test]

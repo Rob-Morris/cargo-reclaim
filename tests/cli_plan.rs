@@ -777,6 +777,7 @@ fn apply_yes_executes_revalidated_plan() -> Result<(), Box<dyn Error>> {
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
     fs::write(&artifact, b"abc")?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     let plan_path = temp.path().join("saved-plan.json");
 
     let plan_output = common::cargo_reclaim_command(temp.path())
@@ -810,6 +811,7 @@ fn apply_yes_json_reports_execution() -> Result<(), Box<dyn Error>> {
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
     fs::write(&artifact, b"abc")?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     let plan_path = temp.path().join("saved-plan.json");
 
     let plan_output = common::cargo_reclaim_command(temp.path())
@@ -834,8 +836,13 @@ fn apply_yes_json_reports_execution() -> Result<(), Box<dyn Error>> {
     assert_eq!(document["totals"]["applied_count"], 1);
     assert_eq!(document["totals"]["applied_bytes"], 3);
     assert_eq!(document["totals"]["failed_count"], 0);
-    assert_eq!(document["entries"][0]["status"], "deleted");
-    assert_eq!(document["entries"][0]["deleted_bytes"], 3);
+    // The lock file is listed too, and preserved.
+    let deleted = document["entries"]
+        .as_array()
+        .and_then(|entries| entries.iter().find(|entry| entry["status"] == "deleted"))
+        .expect("a deleted entry");
+    assert_eq!(deleted["deleted_bytes"], 3);
+    assert!(temp.path().join("target/debug/.cargo-lock").is_file());
     Ok(())
 }
 
@@ -876,6 +883,7 @@ fn apply_yes_reports_stale_skip_without_deleting_changed_path() -> Result<(), Bo
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
     fs::write(&artifact, b"abc")?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     let plan_path = temp.path().join("saved-plan.json");
 
     let plan_output = common::cargo_reclaim_command(temp.path())
@@ -911,6 +919,7 @@ fn apply_yes_exits_nonzero_when_delete_fails() -> Result<(), Box<dyn Error>> {
     let artifact_dir = temp.path().join("target/debug/incremental");
     fs::create_dir_all(artifact_dir.join("session"))?;
     fs::write(artifact_dir.join("session/cache.bin"), b"abc")?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     let plan_path = temp.path().join("saved-plan.json");
 
     let plan_output = common::cargo_reclaim_command(temp.path())

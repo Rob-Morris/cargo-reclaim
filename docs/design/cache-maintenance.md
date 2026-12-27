@@ -7,11 +7,11 @@ space goes.
 
 ## The Cargo profile lock
 
-Apply acquires the profile's native `.cargo-lock` with the same advisory OS
+Apply acquires the profile's native Cargo locks with the same advisory OS
 locking primitive as Cargo before it deletes an incremental cache or a group of
 superseded objects. Acquisition is nonblocking: busy, uninspectable and
 unsupported scopes are reported as `skip_locked`. The guard spans revalidation
-and deletion, and never removes or replaces the lock file or its parent. It
+and deletion, and never removes or replaces a lock file or its parent. It
 explicitly unlocks when the operation finishes, including post-acquisition
 validation failures, rather than allowing an inherited or duplicated descriptor
 to prolong the maintenance lease. This finite lease is separate from the
@@ -19,11 +19,27 @@ scheduler's process-lifetime singleton lock. Planning and validation remain
 read-only. Unix verifies lock inode identity; Windows denies delete sharing
 while holding the lock handle.
 
-The profile is resolved from the entry's path: the parent of the `incremental`
-ancestor for a cache, and the parent of `deps/`, `examples/` or
-`build/<package>/<unit hash>/out/` for an object directory. On Cargo 1.99 and
-1.100 the lock is held during builds together with `.cargo-build-lock` and
-`.cargo-artifact-lock`; cargo-reclaim takes `.cargo-lock` only.
+Which file excludes a build depends on the Cargo version and layout:
+
+| Cargo | Layout | Held for the whole build, in the profile with the objects and caches |
+| --- | --- | --- |
+| 1.95 | any | `.cargo-lock`, exclusive |
+| 1.97 and later | default | `.cargo-lock`, shared, and `.cargo-build-lock`, exclusive |
+| 1.97 and later | separate `build.build-dir` | `.cargo-build-lock`, exclusive, and no `.cargo-lock` at all |
+
+cargo-reclaim therefore takes both `.cargo-build-lock` and `.cargo-lock`,
+exclusively, and applies the regular-file, symlink and identity checks to each.
+When only one exists it creates the other. Locking only the files that exist is
+not enough: a `.cargo-lock` left in a build directory by an older Cargo would be
+free while a newer Cargo builds there under `.cargo-build-lock`. A profile with
+neither file is reported as `skip_locked` and nothing is created, because
+nothing shows that Cargo locks that directory. If the second lock cannot be
+taken, the first is released.
+
+The profile is resolved from the entry's path: the parent of an `incremental`
+ancestor that holds either lock file for a cache, and the parent of `deps/`,
+`examples/` or `build/<package>/<unit hash>/out/` for an object directory.
+Profile names and marker files are not used to pick a lock directory.
 
 Checks that need no lock run first. A path with a symlinked ancestor, or a
 target that became active after planning, is reported as `skip_stale_plan`
@@ -103,7 +119,7 @@ three grounds:
   that was not relinked after a library changed has already lost that library's
   debug information, because the rlib was overwritten; removing the library's
   loose sets changes nothing for it.
-- Apply holds the profile's Cargo lock while it re-runs the same rule and
+- Apply holds the profile's Cargo locks while it re-runs the same rule and
   removes the files, so no Cargo build can add or link a set in between.
 
 Deleting a superseded set was observed to leave the build fresh, `dsymutil`

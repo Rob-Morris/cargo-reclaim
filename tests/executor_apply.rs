@@ -95,6 +95,7 @@ fn apply_execution_deletes_revalidated_file() -> Result<(), Box<dyn Error>> {
     let file = temp.path.join("target/debug/incremental/cache.bin");
     fs::create_dir_all(file.parent().expect("file parent"))?;
     fs::write(&file, b"abc")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let document = persisted_plan_for_path(&file, 3)?;
 
     let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
@@ -114,6 +115,7 @@ fn apply_execution_deletes_revalidated_directory() -> Result<(), Box<dyn Error>>
     let directory = temp.path.join("target/debug/incremental");
     fs::create_dir_all(directory.join("session"))?;
     fs::write(directory.join("session/cache.bin"), b"abc")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let document = persisted_plan_for_directory(&directory, 3, false)?;
 
     let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
@@ -133,6 +135,7 @@ fn apply_execution_reports_measured_deleted_bytes_for_shallow_directory()
     fs::create_dir_all(directory.join("session"))?;
     fs::write(directory.join("session/cache.bin"), b"abc")?;
     fs::write(directory.join("session/other.bin"), b"defg")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let document = persisted_plan_for_directory(&directory, 0, false)?;
 
     let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
@@ -241,6 +244,7 @@ fn apply_execution_skips_stale_paths_without_deleting() -> Result<(), Box<dyn Er
     let file = temp.path.join("target/debug/incremental/cache.bin");
     fs::create_dir_all(file.parent().expect("file parent"))?;
     fs::write(&file, b"abc")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let document = persisted_plan_for_path(&file, 3)?;
     fs::write(&file, b"changed")?;
 
@@ -278,6 +282,7 @@ fn apply_execution_deletes_confirmation_entry_after_selection() -> Result<(), Bo
     let directory = temp.path.join("target/debug/incremental");
     fs::create_dir_all(directory.join("session"))?;
     fs::write(directory.join("session/cache.bin"), b"abc")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let mut document = persisted_plan_for_directory(&directory, 3, true)?;
 
     edit_persisted_plan(
@@ -302,6 +307,7 @@ fn apply_execution_reports_delete_failures() -> Result<(), Box<dyn Error>> {
     let directory = temp.path.join("target/debug/incremental");
     fs::create_dir_all(directory.join("session"))?;
     fs::write(directory.join("session/cache.bin"), b"abc")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let document = persisted_plan_for_directory(&directory, 3, false)?;
 
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o555))?;
@@ -632,9 +638,51 @@ fn incremental_apply_skips_a_busy_cargo_profile_and_preserves_outputs() -> Resul
     let available =
         execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
     assert_eq!(available.entries[0].status, ApplyEntryStatus::Deleted);
-    assert!(profile.join(".cargo-lock").is_file());
+    assert!(profile.join(".cargo-build-lock").is_file());
     assert_eq!(fs::read(profile.join("app"))?, b"executable");
     assert_eq!(fs::read(profile.join("deps/test-binary"))?, b"test");
+    Ok(())
+}
+
+// Cargo 1.97 and later with a separate `build.build-dir` leave only
+// `.cargo-build-lock` beside the caches, and hold it while they build.
+#[cfg(any(unix, windows))]
+#[test]
+fn incremental_apply_skips_a_build_that_holds_only_the_build_lock() -> Result<(), Box<dyn Error>> {
+    use fs2::FileExt;
+    let temp = TestTemp::new("busy_build_lock")?;
+    let profile = temp.path.join("build/debug");
+    let cache = profile.join("incremental/session/cache.bin");
+    fs::create_dir_all(cache.parent().unwrap())?;
+    fs::write(&cache, b"abc")?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let build_lock = fs::File::create(profile.join(".cargo-build-lock"))?;
+    FileExt::lock_exclusive(&build_lock)?;
+    let blocked = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(blocked.entries[0].status, ApplyEntryStatus::SkipLocked);
+    assert!(blocked.entries[0].reason.contains("busy"));
+    assert!(cache.exists());
+    FileExt::unlock(&build_lock)?;
+    let available =
+        execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(available.entries[0].status, ApplyEntryStatus::Deleted);
+    Ok(())
+}
+
+#[test]
+fn incremental_apply_leaves_a_profile_without_a_cargo_lock_file_alone() -> Result<(), Box<dyn Error>>
+{
+    let temp = TestTemp::new("no_cargo_lock")?;
+    let profile = temp.path.join("target/debug");
+    let cache = profile.join("incremental/session/cache.bin");
+    fs::create_dir_all(cache.parent().unwrap())?;
+    fs::write(&cache, b"abc")?;
+    let document = persisted_plan_for_path(&cache, 3)?;
+    let report = execute_persisted_plan_apply(&document, UNIX_EPOCH + Duration::from_secs(1_100))?;
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipLocked);
+    assert!(cache.exists());
+    assert!(!profile.join(".cargo-lock").exists());
+    assert!(!profile.join(".cargo-build-lock").exists());
     Ok(())
 }
 
@@ -675,6 +723,7 @@ fn locking_one_profile_does_not_block_an_independent_profile() -> Result<(), Box
     fs::create_dir_all(release.join("incremental"))?;
     let cache = release.join("incremental/cache.bin");
     fs::write(&cache, b"abc")?;
+    common::leave_cargo_lock(&release)?;
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -740,6 +789,7 @@ fn incremental_apply_rejects_rewritten_descendants_even_after_they_age()
         let cache = directory.join("session/cache.bin");
         fs::create_dir_all(cache.parent().unwrap())?;
         fs::write(&cache, b"abc")?;
+        common::leave_cargo_lock(&temp.path.join("target/debug"))?;
         let mut document = persisted_plan_for_directory(&directory, 3, false)?;
         document
             .body
@@ -773,6 +823,7 @@ fn legacy_incremental_directory_plans_require_regeneration() -> Result<(), Box<d
     let cache = directory.join("session/cache.bin");
     fs::create_dir_all(cache.parent().unwrap())?;
     fs::write(&cache, b"abc")?;
+    common::leave_cargo_lock(&temp.path.join("target/debug"))?;
     let mut document = persisted_plan_for_directory(&directory, 3, false)?;
     document.body.plan.entries[0].snapshot.content_fingerprint = None;
     document.id = PlanId::from_body(&document.body)?;

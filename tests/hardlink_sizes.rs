@@ -38,6 +38,7 @@ impl Temp {
         fs::write(session.join("unit.o"), vec![b'o'; 100])?;
         fs::write(session.join("dep-graph.bin"), b"queries")?;
         fs::hard_link(session.join("unit.o"), target.join("debug/deps/app.unit.o"))?;
+        common::leave_cargo_lock(&target.join("debug"))?;
         Ok(target)
     }
 }

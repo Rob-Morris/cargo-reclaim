@@ -13,7 +13,7 @@ use crate::persistence::{
 };
 
 use self::activity::ApplyActivity;
-use self::revalidate::{delete_revalidated_entry, revalidate_entry};
+use self::revalidate::{delete_revalidated_entry, not_planned_for_deletion, revalidate_entry};
 
 pub fn validate_persisted_plan_for_apply(
     document: &PersistedPlan,
@@ -84,12 +84,14 @@ fn delete_entry(
     keep_seconds: Option<u64>,
     now: SystemTime,
 ) -> ApplyEntryResult {
-    let planned_for_deletion = entry.action == "delete" && !entry.requires_confirmation;
+    // Decided before the class is looked at, so the class alone selects how an
+    // entry is deleted and no entry can reach another class's deletion.
+    if let Some(result) = not_planned_for_deletion(entry) {
+        return result;
+    }
     match entry.artifact_class.as_str() {
-        superseded::ARTIFACT_CLASS if planned_for_deletion => {
-            superseded::delete_under_cargo_lock(entry)
-        }
-        "incremental" | "stale_incremental" if planned_for_deletion => {
+        superseded::ARTIFACT_CLASS => superseded::delete_under_cargo_lock(entry),
+        "incremental" | "stale_incremental" => {
             delete_cache_entry_under_cargo_lock(entry, activity, keep_seconds, now)
         }
         _ => delete_revalidated_entry(match activity {
@@ -100,7 +102,7 @@ fn delete_entry(
 }
 
 /// Caches that Cargo rewrites in place are deleted only while holding the
-/// profile's Cargo lock, so the snapshot revalidated here is the state removed.
+/// profile's Cargo locks, so the snapshot revalidated here is the state removed.
 /// Checks that need no lock run first: a redirected path or a target that became
 /// active is reported as a stale plan without creating a lock file.
 fn delete_cache_entry_under_cargo_lock(
@@ -109,18 +111,10 @@ fn delete_cache_entry_under_cargo_lock(
     keep_seconds: Option<u64>,
     now: SystemTime,
 ) -> ApplyEntryResult {
-    let skipped = |status, reason: String| {
-        ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            status,
-            entry.snapshot.size_bytes,
-            reason,
-        )
-    };
     let path = std::path::Path::new(&entry.snapshot.path);
     if let Err(reason) = crate::path_safety::reject_symlink_ancestors(path) {
         return skipped(
+            entry,
             ApplyEntryStatus::SkipStalePlan,
             format!("skip_stale_plan: {reason}"),
         );
@@ -130,14 +124,27 @@ fn delete_cache_entry_under_cargo_lock(
     }
     let Some(profile) = cargo_lock::incremental_cache_profile(path) else {
         return skipped(
+            entry,
             ApplyEntryStatus::SkipLocked,
-            "cannot resolve the incremental cache's Cargo profile".to_string(),
+            "no Cargo lock file beside the incremental cache, so a running build cannot be excluded"
+                .to_string(),
         );
     };
-    let _guard = match cargo_lock::CargoCacheLock::acquire(profile) {
-        Ok(guard) => guard,
-        Err(reason) => return skipped(ApplyEntryStatus::SkipLocked, reason),
-    };
+    match cargo_lock::CargoCacheLock::acquire(profile) {
+        Ok(lock) => delete_cache_entry_locked(entry, keep_seconds, now, &lock),
+        Err(reason) => skipped(entry, ApplyEntryStatus::SkipLocked, reason),
+    }
+}
+
+/// Borrowing the lock for the whole of revalidation and deletion means releasing
+/// it early does not compile.
+fn delete_cache_entry_locked(
+    entry: &PersistedPlanEntry,
+    keep_seconds: Option<u64>,
+    now: SystemTime,
+    _lock: &cargo_lock::CargoCacheLock,
+) -> ApplyEntryResult {
+    let path = std::path::Path::new(&entry.snapshot.path);
     if let Some(seconds) = keep_seconds {
         let measurement = crate::inventory::measure_incremental(path);
         let old_enough = measurement.as_ref().is_ok_and(|(_, newest)| {
@@ -148,6 +155,7 @@ fn delete_cache_entry_under_cargo_lock(
         });
         if !old_enough {
             return skipped(
+                entry,
                 ApplyEntryStatus::SkipStalePlan,
                 "skip_stale_plan: incremental cache is unreadable or has recent descendant writes"
                     .to_string(),
@@ -155,6 +163,20 @@ fn delete_cache_entry_under_cargo_lock(
         }
     }
     delete_revalidated_entry(revalidate_entry(entry))
+}
+
+fn skipped(
+    entry: &PersistedPlanEntry,
+    status: ApplyEntryStatus,
+    reason: String,
+) -> ApplyEntryResult {
+    ApplyEntryResult::new(
+        entry.snapshot.path.clone(),
+        entry.action.clone(),
+        status,
+        entry.snapshot.size_bytes,
+        reason,
+    )
 }
 
 #[cfg(test)]
@@ -184,6 +206,7 @@ mod tests {
         let cache = root.join("target/debug/incremental");
         fs::create_dir_all(cache.join("session")).unwrap();
         fs::write(cache.join("session/cache.bin"), b"abc").unwrap();
+        fs::write(root.join("target/debug/.cargo-lock"), b"").unwrap();
         let modified = fs::metadata(&cache).unwrap().modified().ok();
         let entry = PlanEntry::new(
             PathSnapshot::with_details(&cache, 3, PathKind::Directory, modified).unwrap(),

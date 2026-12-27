@@ -197,6 +197,7 @@ target-dir = "custom-target"
 "#,
     )?;
     fs::write(&artifact, b"configured incremental")?;
+    common::leave_cargo_lock(&configured_target.join("debug"))?;
 
     let output = common::cargo_reclaim_command(temp.path())
         .arg("reclaim")
@@ -408,6 +409,7 @@ fn write_project(root: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
         b"incremental",
     )?;
     fs::write(project.join("target/doc/index.html"), b"docs")?;
+    common::leave_cargo_lock(&project.join("target/debug"))?;
     Ok(project)
 }
 

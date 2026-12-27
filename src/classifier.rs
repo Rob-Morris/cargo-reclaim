@@ -189,7 +189,15 @@ fn is_known_profile_support_entry(component: &OsStr) -> bool {
 }
 
 fn is_known_final_output_support_entry(component: &OsStr) -> bool {
-    is_known_artifact_dir(component) || component == ".cargo-lock"
+    is_known_artifact_dir(component) || is_cargo_lock_file(component)
+}
+
+/// Cargo's lock files have no extension, so they would otherwise look like
+/// executables. Removing one while a build holds it lets a second build start.
+fn is_cargo_lock_file(component: &OsStr) -> bool {
+    component == ".cargo-lock"
+        || component == ".cargo-build-lock"
+        || component == ".cargo-artifact-lock"
 }
 
 fn is_known_artifact_dir(component: &OsStr) -> bool {

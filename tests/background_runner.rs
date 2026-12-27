@@ -342,6 +342,7 @@ fn write_project_target_file(path: &Path) -> Result<(), Box<dyn Error>> {
         "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
     )?;
     fs::write(path, b"abc")?;
+    common::leave_cargo_lock(&project_root.join("target/debug"))?;
     Ok(())
 }
 

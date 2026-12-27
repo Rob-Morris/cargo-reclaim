@@ -102,11 +102,18 @@ Use a disruptive trigger from [Scheduler](scheduler.md#disruptive-triggers), or 
 
 ### Cargo's profile lock
 
-Cargo holds `<profile>/.cargo-lock` for the whole of a build that writes the profile.
-Apply takes the same lock, without waiting, before it deletes an `incremental`, `stale_incremental`, or `superseded_objects` entry.
-It revalidates and deletes while it holds the lock, then releases it. A build that starts meanwhile waits for that moment.
+Cargo locks a profile for the whole of a build that writes it. Which file it locks depends on the version:
+
+- Cargo 1.95 holds `<profile>/.cargo-lock` exclusively.
+- Cargo 1.97 and later hold `.cargo-lock` shared and `.cargo-build-lock` exclusively.
+- With a separate `build.build-dir`, Cargo 1.97 and later leave only `.cargo-build-lock` in the profile that holds the objects and caches.
+
+Apply takes both files exclusively, without waiting, before it deletes an `incremental`, `stale_incremental`, or `superseded_objects` entry.
+If only one of them exists, apply creates the other, so a leftover `.cargo-lock` from an older Cargo cannot hide a newer Cargo's build.
+It revalidates and deletes while it holds both, then releases them. A build that starts meanwhile waits for that moment.
 A profile whose lock is busy or cannot be verified is reported as `skip_locked`.
-Planning and validation never create or take the lock.
+So is a profile with neither file: nothing shows that Cargo locks it, so apply deletes nothing there and creates no lock file.
+Planning and validation never create or take a lock.
 
 `superseded_objects` is exempt from the two activity signals above.
 Those signals would preserve the sets for as long as a project is being worked on, which is when they pile up.

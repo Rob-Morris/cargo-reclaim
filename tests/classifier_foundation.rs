@@ -110,6 +110,9 @@ fn profile_support_entries_are_not_final_outputs() {
     for path in [
         "debug/.cargo-lock",
         "release/.cargo-lock",
+        "debug/.cargo-build-lock",
+        "release/.cargo-artifact-lock",
+        "aarch64-apple-darwin/release/.cargo-build-lock",
         "debug/examples",
         "release/examples",
         "release/build",

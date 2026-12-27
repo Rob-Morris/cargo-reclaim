@@ -58,9 +58,27 @@ pub(super) fn delete_under_cargo_lock(entry: &PersistedPlanEntry) -> ApplyEntryR
             format!("skip_stale_plan: {reason}"),
         );
     }
-    let _guard = match CargoCacheLock::acquire(profile) {
-        Ok(guard) => guard,
-        Err(reason) => return result(ApplyEntryStatus::SkipLocked, reason),
+    match CargoCacheLock::acquire(profile) {
+        Ok(lock) => delete_locked(entry, directory, &lock),
+        Err(reason) => result(ApplyEntryStatus::SkipLocked, reason),
+    }
+}
+
+/// Borrowing the lock for the whole of revalidation and deletion means releasing
+/// it early does not compile.
+fn delete_locked(
+    entry: &PersistedPlanEntry,
+    directory: &Path,
+    _lock: &CargoCacheLock,
+) -> ApplyEntryResult {
+    let result = |status, reason: String| {
+        ApplyEntryResult::new(
+            entry.snapshot.path.clone(),
+            entry.action.clone(),
+            status,
+            entry.snapshot.size_bytes,
+            reason,
+        )
     };
     let superseded = match revalidate(entry) {
         Ok(superseded) => superseded,

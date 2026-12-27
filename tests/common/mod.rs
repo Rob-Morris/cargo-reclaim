@@ -17,6 +17,13 @@ pub fn temp_root() -> std::io::Result<PathBuf> {
     std::env::temp_dir().canonicalize()
 }
 
+/// Leave the lock file Cargo creates when it builds into `profile`. Apply
+/// deletes caches and object sets only from a profile that has one.
+pub fn leave_cargo_lock(profile: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(profile)?;
+    std::fs::write(profile.join(".cargo-lock"), b"")
+}
+
 /// Commands started by a test inherit the isolated environment. This also gives
 /// the command a home inside the fixture, so its state is removed with it.
 pub fn cargo_reclaim_command(isolation_root: &Path) -> Command {

@@ -38,6 +38,7 @@ pub(super) fn artifact_label(artifact_class: ArtifactClass) -> &'static str {
         ArtifactClass::FingerprintGroupIntermediate => "fingerprint_group_intermediate",
         ArtifactClass::StaleDeps => "stale_deps",
         ArtifactClass::StaleIncremental => "stale_incremental",
+        ArtifactClass::SupersededObjects => "superseded_objects",
         ArtifactClass::DepsOutput => "deps_output",
         ArtifactClass::DepInfo => "dep_info",
         ArtifactClass::ObjectMetadata => "object_metadata",
@@ -117,6 +118,10 @@ mod tests {
         assert_eq!(
             artifact_label(ArtifactClass::StaleIncremental),
             "stale_incremental"
+        );
+        assert_eq!(
+            artifact_label(ArtifactClass::SupersededObjects),
+            "superseded_objects"
         );
         assert_eq!(artifact_label(ArtifactClass::DepsOutput), "deps_output");
         assert_eq!(artifact_label(ArtifactClass::DepInfo), "dep_info");

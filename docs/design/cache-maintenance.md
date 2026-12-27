@@ -1,26 +1,139 @@
 # Coordinated cache maintenance
 
-The hourly workstation cleaner must reclaim idle worktree caches without racing
-Cargo, deleting runnable outputs, or requiring agents to use a wrapper.
+The hourly workstation cleaner must reclaim build caches without racing Cargo,
+deleting runnable outputs, or requiring agents to use a wrapper. It must also
+keep working in a project that is built all day, because that is where the
+space goes.
 
-Incremental-cache apply acquires the profile's native `.cargo-lock` with the
-same advisory OS locking primitive as Cargo. Acquisition is nonblocking: busy,
-uninspectable and unsupported scopes are reported as `skip_locked`. The guard
-spans snapshot revalidation and deletion, and never removes or replaces the
-lock file or its parent. It explicitly unlocks when the operation finishes,
-including post-acquisition validation failures, rather than allowing an inherited
-or duplicated descriptor to prolong the maintenance lease. This finite lease is
-separate from the scheduler's process-lifetime singleton lock. Planning and
-validation remain read-only. Other
-artifact classes retain their existing safety model; this is not permission to
-delete an entire target or compiled outputs under a profile lock.
+## The Cargo profile lock
 
-The conservative planner inventories only incremental directories and measures
-their contents as aggregate candidates, avoiding dependency fingerprint and
-per-file classification passes. Candidate age is the newest descendant write,
-not the cache directory's own mtime. Configured skips use the inventory's
-lexical path normalization; a skipped descendant protects its aggregate cache
-even when an equivalent path contains `..`. Saved incremental directory plans carry a metadata-only fingerprint of descendant names, kinds, lengths and mtimes. Apply revalidates it under the lock without hashing cache file contents. Legacy saved incremental-directory plans without a fingerprint require regeneration. Unix verifies lock inode identity; Windows denies delete sharing while holding the lock handle.
+Apply acquires the profile's native `.cargo-lock` with the same advisory OS
+locking primitive as Cargo before it deletes an incremental cache or a group of
+superseded objects. Acquisition is nonblocking: busy, uninspectable and
+unsupported scopes are reported as `skip_locked`. The guard spans revalidation
+and deletion, and never removes or replaces the lock file or its parent. It
+explicitly unlocks when the operation finishes, including post-acquisition
+validation failures, rather than allowing an inherited or duplicated descriptor
+to prolong the maintenance lease. This finite lease is separate from the
+scheduler's process-lifetime singleton lock. Planning and validation remain
+read-only. Unix verifies lock inode identity; Windows denies delete sharing
+while holding the lock handle.
+
+The profile is resolved from the entry's path: the parent of the `incremental`
+ancestor for a cache, and the parent of `deps/`, `examples/` or
+`build/<package>/<unit hash>/out/` for an object directory. On Cargo 1.99 and
+1.100 the lock is held during builds together with `.cargo-build-lock` and
+`.cargo-artifact-lock`; cargo-reclaim takes `.cargo-lock` only.
+
+Checks that need no lock run first. A path with a symlinked ancestor, or a
+target that became active after planning, is reported as `skip_stale_plan`
+without creating a lock file. Symlink-ancestor rejection is one rule for plan
+revalidation and lock acquisition; it accepts only the macOS system aliases
+`/var` and `/tmp` while they resolve into `/private`.
+
+Other artifact classes retain their existing safety model. The lock is not
+permission to delete an entire target or compiled outputs.
+
+## Incremental caches
+
+The conservative planner measures each `incremental` directory as one aggregate
+candidate, avoiding dependency fingerprint and per-file classification passes.
+Candidate age is the newest descendant write, not the cache directory's own
+mtime. Configured skips use the inventory's lexical path normalization; a
+skipped descendant protects its aggregate cache even when an equivalent path
+contains `..`. Saved incremental directory plans carry a metadata-only
+fingerprint of descendant names, kinds, lengths and mtimes. Apply revalidates it
+under the lock without hashing cache file contents, and rechecks descendant age
+there even when a disruptive trigger waived target-wide protection. Legacy saved
+incremental-directory plans without a fingerprint require regeneration.
+
+Deleting a cache costs a full recompile of the crate, so caches keep every
+activity protection: an observed Cargo or rustc process, or a write inside the
+keep window anywhere in the target, preserves them.
+
+## Superseded object sets
+
+With incremental compilation each rustc session writes the crate's complete
+object set as `<crate>-<hash>.<unit>.<session>.rcgu.o` (a binary in the unit
+layout uses its bare target name) and leaves earlier sessions' sets behind.
+Nothing removes them. In one measured worktree they were 35.8 GiB of a 41 GB
+target. Non-incremental objects (`<crate>-<hash>.<crate>.<hash>-cgu.<n>.rcgu.o`)
+are overwritten in place and never match the pattern.
+
+### Which set is current
+
+A session hard-links the units it reuses, so a set's files carry the time each
+unit was last compiled, not the time the set was written. "Newest mtime wins" is
+therefore wrong: a session that reuses every unit and drops the most recently
+compiled one produces a current set whose newest mtime is older than a
+superseded set's. Sets from sessions that recompiled nothing share every inode
+and tie exactly.
+
+A set is kept when any of these holds:
+
+1. It contains the most recently compiled object of the crate. That object was
+   written by the latest session that compiled anything. Ties keep every tied set.
+2. A linked output of the same crate in the same directory names the set. An
+   rlib or static library names its members, and a Mach-O binary's debug map
+   names each object file, in both cases by file name. The output is scanned for
+   `.<session>.rcgu.o`; no object format is parsed.
+3. Every object in it is a hard link to an object already kept. Such a set costs
+   no disk space, and its age relative to the kept sets cannot be established.
+   This is the rule that covers the dropped-unit case.
+
+Rule 2 is independent of timestamps, so a clock that stepped backwards cannot
+cause the set a binary was linked from to be removed. If a linked output cannot
+be read, or any file of the crate is not a regular file, nothing is reported for
+that crate.
+
+### Why the activity protections do not apply
+
+The planner's process check and target-wide recent-write window, and the
+apply-time recheck of both, exist because cargo-reclaim cannot tell which
+artifacts a running build needs. They would preserve superseded sets for as long
+as a project is being worked on: each build refreshes the target's newest mtime
+and adds another set. This class is exempt from them, and only this class, on
+three grounds:
+
+- No later compile, link or fingerprint check reads an earlier session's set.
+  rustc links only the set it just wrote, and Cargo does not track these files.
+- The keep rule preserves everything a debugger can still resolve. A binary's
+  debug map points at its own crate's loose objects, which are kept, and at
+  members of library rlibs, never at a library's loose objects. An older binary
+  that was not relinked after a library changed has already lost that library's
+  debug information, because the rlib was overwritten; removing the library's
+  loose sets changes nothing for it.
+- Apply holds the profile's Cargo lock while it re-runs the same rule and
+  removes the files, so no Cargo build can add or link a set in between.
+
+Deleting a superseded set was observed to leave the build fresh, `dsymutil`
+warnings unchanged, and the next rebuild normal, in both layouts, including
+while builds and cleanup cycles ran concurrently.
+
+### Plans and apply
+
+A plan carries one entry per object directory. Its path is the directory, which
+is never deleted, its size is what deletion releases, and its fingerprint covers
+the name, length, mtime and inode of every superseded file. Apply recomputes the
+group under the lock and deletes only when the fingerprint matches, so it removes
+exactly the planned files and only while they are still superseded. A build
+between plan and apply changes the group and makes the entry stale. The
+fingerprint has its own prefix, so it can never match a whole-path fingerprint
+of the directory.
+
+In a per-file inventory (`balanced` and broader) the group replaces the file
+candidates it covers, so no file is planned twice.
+
+### Limits
+
+- Unix only. Other platforms expose no stable file identity or link count, so
+  nothing is reported there.
+- Sets kept under rule 3 use no disk space but their directory entries
+  accumulate, one set per relink.
+- Tools that invoke rustc without Cargo do not take the lock. Their new sets are
+  never in a plan, and the fingerprint rejects a group that changed.
+
+## Pressure retention
 
 An hourly trigger can select a shorter recent-write window from explicit
 `[[background.retention]]` disk-pressure tiers. The smallest breached threshold
@@ -33,7 +146,11 @@ Subcortex target and VM bases, retains the normal 48-hour window, and shortens
 it to 4 hours below 40 GiB and 45 minutes below 20 GiB. It does not terminate
 builds or automatically reclaim executables, test binaries or dependency outputs.
 
-Verification includes cross-process native lock contention, stale-plan changes,
-lock-file and ancestor symlink substitution, profile/target isolation, read-only
-validation, duplicate-descriptor lock release, normalized descendant skips,
-conservative output preservation, and retention-tier selection.
+## Verification
+
+Tests cover cross-process native lock contention for caches and object groups,
+stale-plan changes, lock-file and ancestor symlink substitution, profile/target
+isolation, read-only validation, duplicate-descriptor lock release, normalized
+descendant skips, conservative output preservation, retention-tier selection,
+both layouts, the dropped-unit mtime hazard, clock regression with a referenced
+set, and references that straddle a read boundary.

@@ -36,6 +36,13 @@ It skips an entry when:
 
 A skipped entry has the status `skip_stale_plan` in the report. cargo-reclaim does not force it.
 
+A `superseded_objects` entry names a directory and stands for a group of files inside it.
+Apply works out the superseded files again and deletes them only if they are exactly the files the plan recorded.
+A build between planning and apply adds a set, so the entry becomes stale and the next plan picks it up.
+
+Entries for `incremental`, `stale_incremental`, and `superseded_objects` are deleted while apply holds Cargo's profile lock.
+An entry whose profile is busy has the status `skip_locked`.
+
 ## Review and edit a plan
 
 ```sh

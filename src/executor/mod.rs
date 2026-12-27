@@ -2,6 +2,7 @@ mod activity;
 mod cargo_lock;
 mod report;
 mod revalidate;
+mod superseded;
 
 pub use report::{ApplyEntryResult, ApplyEntryStatus, ApplyReport, ApplyTotals};
 
@@ -83,17 +84,19 @@ fn delete_entry(
     keep_seconds: Option<u64>,
     now: SystemTime,
 ) -> ApplyEntryResult {
-    let needs_cargo_lock = matches!(
-        entry.artifact_class.as_str(),
-        "incremental" | "stale_incremental"
-    );
-    if entry.action != "delete" || entry.requires_confirmation || !needs_cargo_lock {
-        return delete_revalidated_entry(match activity {
+    let planned_for_deletion = entry.action == "delete" && !entry.requires_confirmation;
+    match entry.artifact_class.as_str() {
+        superseded::ARTIFACT_CLASS if planned_for_deletion => {
+            superseded::delete_under_cargo_lock(entry)
+        }
+        "incremental" | "stale_incremental" if planned_for_deletion => {
+            delete_cache_entry_under_cargo_lock(entry, activity, keep_seconds, now)
+        }
+        _ => delete_revalidated_entry(match activity {
             Some(activity) => activity.revalidate(entry),
             None => revalidate_entry(entry),
-        });
+        }),
     }
-    delete_cache_entry_under_cargo_lock(entry, activity, keep_seconds, now)
 }
 
 /// Caches that Cargo rewrites in place are deleted only while holding the
@@ -125,7 +128,13 @@ fn delete_cache_entry_under_cargo_lock(
     if let Some(result) = activity.and_then(|activity| activity.activity_skip(entry)) {
         return result;
     }
-    let _guard = match cargo_lock::CargoCacheLock::acquire(path) {
+    let Some(profile) = cargo_lock::incremental_cache_profile(path) else {
+        return skipped(
+            ApplyEntryStatus::SkipLocked,
+            "cannot resolve the incremental cache's Cargo profile".to_string(),
+        );
+    };
+    let _guard = match cargo_lock::CargoCacheLock::acquire(profile) {
         Ok(guard) => guard,
         Err(reason) => return skipped(ApplyEntryStatus::SkipLocked, reason),
     };

@@ -323,6 +323,16 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                     }
                 }
             }
+            candidates.extend(
+                crate::inventory::superseded_object_groups(
+                    &target_candidate.path,
+                    &evidence,
+                    &target_context,
+                    &inventory_options,
+                )?
+                .into_iter()
+                .map(|group| group.candidate),
+            );
             continue;
         }
 
@@ -390,6 +400,13 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                     return Err(error);
                 }
             }
+            crate::inventory::append_superseded_object_candidates(
+                &target_candidate.path,
+                &evidence,
+                &target_context,
+                &inventory_options,
+                &mut target_candidates,
+            )?;
             // A build writes into its target continuously, so the newest artifact
             // mtime across the whole target is a race-free signal of an active
             // build — unlike the point-in-time process scan, which can be sampled

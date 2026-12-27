@@ -499,14 +499,29 @@ fn persist_plan_with_options(
 }
 
 fn content_fingerprint_for_entry(entry: &PlanEntry) -> PlanPersistenceResult<Option<String>> {
+    let planned_for_deletion = matches!(
+        entry.action,
+        PlanAction::Delete | PlanAction::RequiresConfirmation
+    );
+    if entry.artifact_class == ArtifactClass::SupersededObjects {
+        if !planned_for_deletion {
+            return Ok(None);
+        }
+        // The entry stands for a group of files inside its directory, so the
+        // fingerprint identifies that group, not the directory's contents.
+        let path = &entry.snapshot.path;
+        let superseded =
+            crate::superseded_objects::inspect(path).map_err(|error| PlanPersistenceError::Io {
+                path: path.clone(),
+                message: error.to_string(),
+            })?;
+        return Ok(Some(superseded.fingerprint));
+    }
     let cache_metadata = matches!(
         entry.artifact_class,
         ArtifactClass::Incremental | ArtifactClass::StaleIncremental
     ) && entry.snapshot.path_kind == PathKind::Directory
-        && matches!(
-            entry.action,
-            PlanAction::Delete | PlanAction::RequiresConfirmation
-        );
+        && planned_for_deletion;
     if !cache_metadata && !requires_content_fingerprint(entry) {
         return Ok(None);
     }

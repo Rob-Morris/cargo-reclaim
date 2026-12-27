@@ -77,6 +77,9 @@ pub(super) fn delete_revalidated_entry(entry: ApplyEntryResult) -> ApplyEntryRes
 }
 
 fn revalidate_entry_snapshot(entry: &PersistedPlanEntry) -> Result<(), String> {
+    if entry.artifact_class == super::superseded::ARTIFACT_CLASS {
+        return super::superseded::revalidate(entry).map(|_| ());
+    }
     if matches!(
         entry.artifact_class.as_str(),
         "incremental" | "stale_incremental"

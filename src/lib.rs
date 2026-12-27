@@ -1,6 +1,7 @@
 pub mod active_process;
 pub mod background;
 pub mod cargo_home;
+mod cargo_layout;
 pub mod classifier;
 pub mod config;
 pub mod disk;
@@ -17,6 +18,7 @@ pub mod planner;
 pub mod policy;
 pub mod scanner;
 mod scheduler;
+mod superseded_objects;
 mod toolchain_hash;
 pub mod watcher;
 

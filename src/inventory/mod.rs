@@ -5,6 +5,7 @@ mod incremental;
 mod snapshot;
 mod stale_deps;
 mod stale_incremental;
+mod superseded_objects;
 
 pub use contents::{
     planner_candidates_from_target_root, planner_candidates_from_target_root_with_context,
@@ -18,3 +19,6 @@ pub(crate) use incremental::{incremental_candidates, measure_incremental};
 pub use snapshot::{snapshot_path, snapshot_path_parallel, snapshot_target_relative_path};
 pub(crate) use stale_deps::append_stale_deps_candidates;
 pub(crate) use stale_incremental::append_stale_incremental_candidates;
+pub(crate) use superseded_objects::{
+    append_superseded_object_candidates, superseded_object_groups,
+};

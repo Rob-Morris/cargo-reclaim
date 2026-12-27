@@ -95,7 +95,8 @@ A `[[background.trigger]]` block combines four parts:
 - **Policy and budget.** The trigger `policy`, plus `target_size_goal` and `target_free_disk`.
 - **Disruptiveness.** `interrupt_active_build`, `kill_active_builds`, and `whole_target`.
 
-By default, a trigger reclaims nothing from a target with a running build.
+By default, a trigger reclaims nothing from a target with a running build, except `superseded_objects`, which are deleted under Cargo's profile lock.
+See [Cargo's profile lock](policies.md#cargos-profile-lock).
 
 ### Unattended cleanup rules
 

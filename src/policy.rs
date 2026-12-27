@@ -70,6 +70,7 @@ impl PolicyKind {
                 | ArtifactClass::FingerprintGroupIntermediate
                 | ArtifactClass::StaleDeps
                 | ArtifactClass::StaleIncremental
+                | ArtifactClass::SupersededObjects
                 | ArtifactClass::DepsOutput
                 | ArtifactClass::DepInfo
                 | ArtifactClass::ObjectMetadata
@@ -79,7 +80,7 @@ impl PolicyKind {
     pub fn is_conservative_removable_class(artifact_class: ArtifactClass) -> bool {
         matches!(
             artifact_class,
-            ArtifactClass::Incremental | ArtifactClass::Tmp
+            ArtifactClass::Incremental | ArtifactClass::Tmp | ArtifactClass::SupersededObjects
         )
     }
 

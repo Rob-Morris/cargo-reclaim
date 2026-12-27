@@ -154,7 +154,8 @@ fn apply_minimum_reclaim_budget(
 
 fn budget_priority(entry: &PlanEntry) -> u8 {
     match entry.artifact_class {
-        crate::model::ArtifactClass::Tmp => 0,
+        // Removing these costs no rebuild at all, so a budget takes them first.
+        crate::model::ArtifactClass::Tmp | crate::model::ArtifactClass::SupersededObjects => 0,
         crate::model::ArtifactClass::Incremental => 1,
         crate::model::ArtifactClass::FingerprintGroupIntermediate => 2,
         crate::model::ArtifactClass::DepInfo | crate::model::ArtifactClass::ObjectMetadata => 3,

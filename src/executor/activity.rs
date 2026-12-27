@@ -102,7 +102,11 @@ impl ApplyActivity {
 
     pub(super) fn revalidate(&mut self, entry: &PersistedPlanEntry) -> ApplyEntryResult {
         let result = revalidate_entry(entry);
-        if result.status != ApplyEntryStatus::WouldDelete {
+        // Superseded object sets are exempt for the reasons given where the
+        // planner decides them; their apply path takes the Cargo lock instead.
+        if result.status != ApplyEntryStatus::WouldDelete
+            || entry.artifact_class == super::superseded::ARTIFACT_CLASS
+        {
             return result;
         }
         self.activity_skip(entry).unwrap_or(result)

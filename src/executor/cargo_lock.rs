@@ -3,16 +3,17 @@ use std::path::Path;
 
 use fs2::FileExt;
 
-/// Held through revalidation and deletion. The lock lives outside incremental/.
+/// Held through revalidation and deletion. The lock file sits beside the
+/// profile's artifact directories and is never deleted.
 pub(super) struct CargoCacheLock {
     file: File,
 }
 
 impl CargoCacheLock {
-    pub(super) fn acquire(cache_path: &Path) -> Result<Self, String> {
-        let profile = cache_profile(cache_path)
-            .ok_or_else(|| "cannot resolve the incremental cache's Cargo profile".to_string())?;
-        crate::path_safety::reject_symlink_ancestors(cache_path)?;
+    /// Take `<profile>/.cargo-lock` without waiting. Cargo holds it for the whole
+    /// of a build that writes the profile, so a busy profile is reported, not raced.
+    pub(super) fn acquire(profile: &Path) -> Result<Self, String> {
+        crate::path_safety::require_real_directories(profile)?;
         let lock_path = profile.join(".cargo-lock");
         match fs::symlink_metadata(&lock_path) {
             Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
@@ -37,7 +38,7 @@ impl CargoCacheLock {
         FileExt::try_lock_exclusive(&file)
             .map_err(|error| format!("Cargo profile is busy or cannot be locked: {error}"))?;
         let guard = Self { file };
-        crate::path_safety::reject_symlink_ancestors(cache_path)?;
+        crate::path_safety::require_real_directories(profile)?;
         verify_lock_identity(&guard.file, &lock_path)?;
         Ok(guard)
     }
@@ -51,7 +52,9 @@ impl Drop for CargoCacheLock {
     }
 }
 
-fn cache_profile(path: &Path) -> Option<&Path> {
+/// The profile an incremental cache path belongs to: the parent of its
+/// `incremental` ancestor.
+pub(super) fn incremental_cache_profile(path: &Path) -> Option<&Path> {
     let profiles = || {
         path.ancestors()
             .filter(|ancestor| {
@@ -136,12 +139,12 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let cache = directory.join("target/debug/incremental");
-        fs::create_dir_all(&cache).unwrap();
-        let guard = CargoCacheLock::acquire(&cache).unwrap();
+        fs::create_dir_all(directory.join("target/debug/incremental")).unwrap();
+        let profile = directory.canonicalize().unwrap().join("target/debug");
+        let guard = CargoCacheLock::acquire(&profile).unwrap();
         let inherited = guard.file.try_clone().unwrap();
         drop(guard);
-        let successor = CargoCacheLock::acquire(&cache);
+        let successor = CargoCacheLock::acquire(&profile);
         assert!(
             successor.is_ok(),
             "completed maintenance must release the lock even if a descriptor was inherited"
@@ -162,10 +165,10 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let cache = directory.join("target/debug/incremental");
-        fs::create_dir_all(&cache).unwrap();
-        let lock_path = directory.join("target/debug/.cargo-lock");
-        let guard = CargoCacheLock::acquire(&cache).unwrap();
+        let profile = directory.join("target/debug");
+        fs::create_dir_all(profile.join("incremental")).unwrap();
+        let lock_path = profile.join(".cargo-lock");
+        let guard = CargoCacheLock::acquire(&profile).unwrap();
         assert!(fs::remove_file(&lock_path).is_err());
         assert!(fs::rename(&lock_path, directory.join("moved-lock")).is_err());
         drop(guard);

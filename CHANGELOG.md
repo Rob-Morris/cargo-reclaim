@@ -10,12 +10,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 ### Added
 
+- `superseded_objects`: a new artifact class for the object sets that earlier incremental compilations leave behind (`<crate>-<hash>.<unit>.<session>.rcgu.o`). Every recompile writes a new set and nothing removes the old ones, which on a busy project is most of the target. The class is removable under `conservative` and every broader deleting policy, in both the old `deps/` layout and Cargo's unit layout (`build/<package>/<hash>/out/`). A plan carries one entry per directory, not one per file. A set is kept when it holds the most recently compiled object, when a linked output of the crate beside it names it, or when every object in it is a hard link to a kept object. Requires Unix; other platforms report nothing for this class.
+- Superseded-object apply holds the profile's `.cargo-lock` through revalidation and deletion, re-derives the superseded files under the lock, and deletes only when they match the plan exactly. A busy profile is `skip_locked`. Because of the lock and the keep rule, this class alone is exempt from the target-wide process and recent-write protections, so it is reclaimed in projects under active development.
 - Incremental-cache apply on Unix and Windows coordinates with Cargo's native profile lock, reports busy/uninspectable scopes as `skip_locked`, and rechecks descendant age while holding the lock. A redirected path or a target that became active after planning is reported as `skip_stale_plan` before the lock is touched. Ordinary Cargo commands need no agent wrapper.
 - `[[background.retention]]` selects shorter cache retention windows under explicit disk-pressure thresholds within a single cleanup cadence. Run logs record the effective window.
 
 ### Changed
 
-- Conservative filesystem planning measures aggregate incremental caches without dependency/fingerprint inventory or installed-toolchain hash resolution. Executables, test binaries and other compiled outputs remain outside this automatic cleanup path.
+- Conservative filesystem planning measures aggregate incremental caches and superseded object sets without dependency/fingerprint inventory or installed-toolchain hash resolution. Executables, test binaries and other compiled outputs remain outside this automatic cleanup path.
 - Symlink-ancestor rejection accepts the macOS system aliases `/var` and `/tmp` while they resolve to `/private`, in one rule shared by saved-plan revalidation and Cargo lock acquisition.
 
 ### Fixed

@@ -189,12 +189,15 @@ fn conservative_inventory_normalizes_descendant_skip_paths() -> Result<(), Box<d
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Result<Self, Box<dyn Error>> {
+        // Tests run on parallel threads, and a clock reading can repeat.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "cargo_cache_retention_{}_{}",
+            "cargo_cache_retention_{}_{}_{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         fs::create_dir(&path)?;
         Ok(Self(path))

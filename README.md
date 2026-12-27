@@ -137,6 +137,7 @@ Every flag, subcommand, and config key is in the [Command reference](docs/comman
 - `apply` revalidates the saved plan against the filesystem. It skips entries that changed, vanished, became symlinks, or no longer match the saved snapshot.
 - A target with an active `cargo` or `rustc` process, or a recent write, is protected as a whole.
 - Reclaim runs between builds. Cargo rebuilds anything still needed on the next build.
+- The one exception is `superseded_objects`: object files left by earlier incremental compilations. They are deleted under Cargo's own profile lock, in projects under active development too.
 - Incremental caches are also deleted only while cargo-reclaim holds the profile lock. A busy profile is skipped.
 
 See [Policies and active build protection](docs/policies.md#active-build-protection) for the full rules.
@@ -148,7 +149,7 @@ Pass a policy with `--policy <kind>`. The default is `balanced`.
 | Policy         | Default | Automatic deletes                                                                       |
 | -------------- | ------- | --------------------------------------------------------------------------------------- |
 | `observe`      | No      | Nothing. Reports only.                                                                  |
-| `conservative` | No      | `incremental` and `tmp` artifacts.                                                      |
+| `conservative` | No      | `incremental`, `tmp`, and `superseded_objects` artifacts.                               |
 | `balanced`     | Yes     | The default removable classes, such as incremental, fingerprint, and deps artifacts.    |
 | `aggressive`   | No      | The same classes as `balanced`. Whole-target deletion needs this policy.                |
 | `sweep`        | No      | The `balanced` classes plus cold final binaries older than `[planner].sweep_older_than`. |
@@ -248,6 +249,7 @@ cargo-reclaim cargo-home apply --plan /tmp/cargo-home-plan.json --yes
 | [Policies](docs/policies.md)                            | Policy classes, protected outputs, and active build protection. |
 | [Saved plans](docs/saved-plans.md)                      | Plan creation, expiry, revalidation, and the file format.       |
 | [Discovery and cleanup](docs/discovery.md)              | Target discovery, Cargo config inputs, and partial artifact trimming. |
+| [Cache maintenance design](docs/design/cache-maintenance.md) | Why caches and superseded objects are deleted under Cargo's lock. |
 
 ## Contributing
 

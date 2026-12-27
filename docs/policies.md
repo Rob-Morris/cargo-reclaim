@@ -8,7 +8,7 @@ Set it with `--policy <kind>` or the `mode` key in `[policy]`.
 | Policy         | Default | Automatic deletes in a plan                                                                 | Typical use                                              |
 | -------------- | ------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | `observe`      | No      | Nothing. Cleanup-capable entries are preserved for reporting.                               | Inventory, dashboards, CI reporting, first run on a new machine. |
-| `conservative` | No      | `incremental` and `tmp` artifacts only.                                                     | Active projects where rebuild impact must stay minimal.  |
+| `conservative` | No      | `incremental`, `tmp`, and `superseded_objects` artifacts only.                              | Active projects where rebuild impact must stay minimal.  |
 | `balanced`     | Yes     | The default removable classes. See below.                                                   | Normal workstation cleanup and scheduled partial trimming. |
 | `aggressive`   | No      | The same classes as `balanced`. Whole-target deletion stays separate.                       | One-off deep cleanup when rebuild cost is acceptable.    |
 | `sweep`        | No      | The `balanced` classes plus cold final binaries. Final binaries need `[planner].sweep_older_than` age (default `24h`). | Disk-pressure recovery. Frees stale binaries and keeps the hot build path. |
@@ -25,6 +25,7 @@ The `balanced`, `aggressive`, and `custom` policies delete these classes:
 - `fingerprint_group_intermediate`
 - `stale_deps`
 - `stale_incremental`
+- `superseded_objects`
 - `deps_output`
 - `dep_info`
 - `object_metadata`
@@ -49,6 +50,29 @@ These outputs stay protected under every policy except whole-target deletion:
 `sweep` releases the four `final_*` classes once they pass the age gate.
 A target with only name-based evidence requires confirmation. Pass `--allow-name-only-targets` to include such targets as confirmation-only. The planner does not delete it automatically.
 
+## Superseded object sets
+
+With incremental compilation, every compile of a workspace crate writes a full set of object files named `<crate>-<hash>.<unit>.<session>.rcgu.o`.
+Earlier sets stay in place. Cargo and rustc never read them again.
+`superseded_objects` removes those earlier sets from `deps/` and `examples/` in the old layout and from each unit's `out/` directory in the unit layout.
+Objects of non-incremental builds, such as registry dependencies, have a different name and are never matched.
+
+A plan has one `superseded_objects` entry per directory. The entry's path is the directory. The directory itself is never deleted.
+
+cargo-reclaim keeps a set when any of these is true:
+
+- The set holds the most recently compiled object of the crate. Sets that tie are all kept.
+- A linked output of the same crate in the same directory names the set. An `.rlib` names its members, and a binary names the objects its debug information lives in.
+- Every object in the set is a hard link to an object that is kept. Keeping such a set uses no disk space.
+
+Modification times alone do not identify the current set. A compile that reuses every unit links the existing objects, so the newest set can have older timestamps than a superseded one. The third rule covers that case.
+
+Deleting these sets does not make Cargo rebuild anything, and no binary loses debug information.
+A binary refers to its own crate's objects, which are kept, and to members of library `.rlib` files, never to a library's loose objects.
+
+This class needs file identity and link counts, so it reports nothing on non-Unix platforms.
+Sets that cost no disk space are left in place, so their directory entries accumulate.
+
 ## Active build protection
 
 cargo-reclaim protects a whole target when a build is active on it. A target counts as active when either signal fires:
@@ -57,13 +81,28 @@ cargo-reclaim protects a whole target when a build is active on it. A target cou
 - A running `cargo` or `rustc` process references a path that overlaps the project root.
 - A file in the target was written within the `--keep-recent-writes` window. The window must be set for this signal.
 
-The planner reclaims nothing from an active target. It cannot tell which artifacts a running build needs.
+The planner reclaims nothing from an active target, with one exception described below. It cannot tell which artifacts a running build needs.
 A superseded hashed `deps` variant can still be a live feature variant under `--all-features`.
 Cargo also does not rebuild an output its fingerprint database considers fresh.
 
 Reclaim happens between builds. Cargo re-plans and rebuilds anything it still needs on the next build.
 A target under continuous heavy building cannot shrink through normal cleanup.
 Use a disruptive trigger from [Scheduler](scheduler.md#disruptive-triggers), or run `cargo clean` in a quiet window.
+
+### Cargo's profile lock
+
+Cargo holds `<profile>/.cargo-lock` for the whole of a build that writes the profile.
+Apply takes the same lock, without waiting, before it deletes an `incremental`, `stale_incremental`, or `superseded_objects` entry.
+It revalidates and deletes while it holds the lock, then releases it. A build that starts meanwhile waits for that moment.
+A profile whose lock is busy or cannot be verified is reported as `skip_locked`.
+Planning and validation never create or take the lock.
+
+`superseded_objects` is exempt from the two activity signals above.
+Those signals would preserve the sets for as long as a project is being worked on, which is when they pile up.
+The exemption is safe because the lock excludes Cargo while the files are re-derived and removed, the sets Cargo or a debugger can still use are kept, and no later build step reads the removed ones.
+Every other class keeps the full protection. Incremental caches need both an inactive target and the lock.
+
+Tools that run `rustc` directly, without Cargo, do not take this lock.
 
 ### Process detection
 
@@ -72,3 +111,4 @@ On macOS and Windows, it uses the `sysinfo` crate.
 Set `CARGO_RECLAIM_DISABLE_ACTIVE_PROCESS_DETECTION=1` to turn off process detection. The write-window signal still applies.
 
 A disruptive trigger that sets `interrupt_active_build = true` skips active build protection on purpose.
+It does not skip the profile lock, or the check that an incremental cache has no descendant written inside the keep window.

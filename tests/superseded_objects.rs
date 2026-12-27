@@ -1,0 +1,385 @@
+#![cfg(unix)]
+
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use cargo_reclaim::{
+    ActiveObservation, ApplyEntryStatus, ArtifactClass, CargoTool, InventoryOptions,
+    ObservedCargoProcess, PersistedPlan, Plan, PlanAction, PlanCommandKind, PlanEntry,
+    PlanInvocation, PlannerOptions, PolicyKind, SavePlanOptions, ScannerOptions,
+    build_plan_from_roots_with_active_observation, execute_persisted_plan_apply, persist_plan,
+    validate_persisted_plan_for_apply,
+};
+
+const STEM: &str = "app-0123456789abcdef";
+const UNIT_A: &str = "05f7wqr8ve387sbhs8fweuy8t";
+const UNIT_B: &str = "0ahl607vmwrojtll2x0zqg6p3";
+const UNIT_C: &str = "0b6oduiiiw0pdwvlwzlngal3a";
+const OLD_LAYOUT: &str = "debug/deps";
+const UNIT_LAYOUT: &str = "debug/build/app/0123456789abcdef/out";
+
+/// A project whose target holds one crate's object sets in `object_dir`.
+struct Project {
+    root: PathBuf,
+    objects: PathBuf,
+}
+
+impl Project {
+    fn new(name: &str, object_dir: &str) -> Result<Self, Box<dyn Error>> {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().canonicalize()?.join(format!(
+            "cargo_reclaim_superseded_{name}_{}_{unique}",
+            std::process::id()
+        ));
+        let objects = root.join("target").join(object_dir);
+        fs::create_dir_all(&objects)?;
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n")?;
+        fs::write(root.join("target/.rustc_info.json"), "{}")?;
+        Ok(Self { root, objects })
+    }
+
+    fn target(&self) -> PathBuf {
+        self.root.join("target")
+    }
+
+    fn profile(&self) -> PathBuf {
+        self.target().join("debug")
+    }
+
+    fn object(&self, unit: &str, session: &str) -> PathBuf {
+        self.objects.join(format!("{STEM}.{unit}.{session}.rcgu.o"))
+    }
+
+    fn compile(&self, unit: &str, session: &str, bytes: usize, compiled_at: u64) {
+        let path = self.object(unit, session);
+        fs::write(&path, vec![b'o'; bytes]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(compiled_at))
+            .unwrap();
+    }
+
+    fn reuse(&self, unit: &str, earlier: &str, session: &str) {
+        fs::hard_link(self.object(unit, earlier), self.object(unit, session)).unwrap();
+    }
+
+    /// Two sessions: the second recompiled UNIT_B (30 bytes) and reused UNIT_A.
+    fn with_one_superseded_set(self) -> Self {
+        self.compile(UNIT_A, "sess001", 10, 100);
+        self.compile(UNIT_B, "sess001", 20, 100);
+        self.reuse(UNIT_A, "sess001", "sess002");
+        self.compile(UNIT_B, "sess002", 30, 200);
+        self
+    }
+
+    fn plan(&self, policy: PolicyKind, observation: &ActiveObservation) -> Plan {
+        let options = PlannerOptions {
+            recent_write_keep_window: Some(Duration::from_secs(48 * 3600)),
+            ..PlannerOptions::default()
+        };
+        build_plan_from_roots_with_active_observation(
+            [&self.root],
+            policy,
+            &ScannerOptions::default(),
+            &InventoryOptions::default(),
+            &options,
+            observation,
+            SystemTime::now(),
+        )
+        .unwrap()
+    }
+
+    fn saved_plan(&self) -> PersistedPlan {
+        save(&self.plan(
+            PolicyKind::Conservative,
+            &ActiveObservation::not_attempted(),
+        ))
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn save(plan: &Plan) -> PersistedPlan {
+    let now = SystemTime::now();
+    persist_plan(
+        plan,
+        SavePlanOptions {
+            created_at: now,
+            expires_at: now + Duration::from_secs(3600),
+            interactive_selection_modified: false,
+            invocation: PlanInvocation::new(
+                PlanCommandKind::Plan,
+                PolicyKind::Conservative,
+                &ScannerOptions::default(),
+                &InventoryOptions::default(),
+                &PlannerOptions {
+                    recent_write_keep_window: Some(Duration::from_secs(48 * 3600)),
+                    ..PlannerOptions::default()
+                },
+            ),
+        },
+    )
+    .unwrap()
+}
+
+fn superseded_entries(plan: &Plan) -> Vec<&PlanEntry> {
+    plan.entries
+        .iter()
+        .filter(|entry| entry.artifact_class == ArtifactClass::SupersededObjects)
+        .collect()
+}
+
+fn remaining_objects(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn both_layouts_plan_one_group_per_directory_sized_by_what_deletion_frees() {
+    for layout in [
+        OLD_LAYOUT,
+        UNIT_LAYOUT,
+        "aarch64-apple-darwin/release/deps",
+        "aarch64-apple-darwin/release/build/app/0123456789abcdef/out",
+    ] {
+        let project = Project::new("layouts", layout)
+            .unwrap()
+            .with_one_superseded_set();
+
+        let plan = project.plan(
+            PolicyKind::Conservative,
+            &ActiveObservation::not_attempted(),
+        );
+
+        let entries = superseded_entries(&plan);
+        assert_eq!(entries.len(), 1, "{layout}");
+        assert_eq!(entries[0].snapshot.path, project.objects, "{layout}");
+        assert_eq!(entries[0].action, PlanAction::Delete, "{layout}");
+        // UNIT_A's inode is still linked from the current set.
+        assert_eq!(entries[0].snapshot.size_bytes, 20, "{layout}");
+    }
+}
+
+#[test]
+fn an_actively_built_target_still_plans_superseded_objects_but_not_its_cache() {
+    let project = Project::new("active", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let cache = project.profile().join("incremental/app-1abc/s-session");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("dep-graph.bin"), b"cache").unwrap();
+    let building = ActiveObservation::complete([
+        ObservedCargoProcess::new(CargoTool::Cargo).with_cwd(&project.root)
+    ]);
+
+    let plan = project.plan(PolicyKind::Conservative, &building);
+
+    assert_eq!(superseded_entries(&plan)[0].action, PlanAction::Delete);
+    let incremental = plan
+        .entries
+        .iter()
+        .find(|entry| entry.artifact_class == ArtifactClass::Incremental)
+        .expect("incremental cache is inventoried");
+    assert_eq!(incremental.action, PlanAction::SkipActive);
+}
+
+#[test]
+fn observe_policy_reports_superseded_objects_without_planning_deletion() {
+    let project = Project::new("observe", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let plan = project.plan(PolicyKind::Observe, &ActiveObservation::not_attempted());
+    assert_eq!(superseded_entries(&plan)[0].action, PlanAction::Preserve);
+}
+
+#[test]
+fn apply_removes_exactly_the_superseded_set_in_both_layouts() {
+    for layout in [OLD_LAYOUT, UNIT_LAYOUT] {
+        let project = Project::new("apply", layout)
+            .unwrap()
+            .with_one_superseded_set();
+        let bystanders = [
+            "tokio-0123456789abcdef.tokio.4b2e2af2ff08d7dc-cgu.08.rcgu.o",
+            "libapp-0123456789abcdef.rlib",
+        ];
+        for bystander in bystanders {
+            fs::write(project.objects.join(bystander), b"keep").unwrap();
+        }
+        let document = project.saved_plan();
+
+        let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+        let entry = report
+            .entries
+            .iter()
+            .find(|entry| entry.path == project.objects.to_string_lossy())
+            .expect("group entry is reported");
+        assert_eq!(
+            entry.status,
+            ApplyEntryStatus::Deleted,
+            "{layout}: {entry:?}"
+        );
+        assert_eq!(entry.deleted_bytes, Some(20), "{layout}");
+        let mut expected = vec![
+            project.object(UNIT_A, "sess002"),
+            project.object(UNIT_B, "sess002"),
+        ]
+        .into_iter()
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .chain(bystanders.map(str::to_owned))
+        .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(remaining_objects(&project.objects), expected, "{layout}");
+        assert!(project.profile().join(".cargo-lock").is_file());
+    }
+}
+
+#[test]
+fn apply_keeps_a_current_set_that_dropped_its_newest_unit() {
+    let project = Project::new("hazard", UNIT_LAYOUT).unwrap();
+    project.compile(UNIT_A, "sess001", 10, 100);
+    project.compile(UNIT_B, "sess001", 20, 100);
+    project.reuse(UNIT_A, "sess001", "sess002");
+    project.compile(UNIT_B, "sess002", 30, 200);
+    project.compile(UNIT_C, "sess002", 40, 300);
+    // The current session reused everything and no longer has UNIT_C, so its
+    // newest object (200) is older than the previous session's (300).
+    project.reuse(UNIT_A, "sess002", "sess003");
+    project.reuse(UNIT_B, "sess002", "sess003");
+
+    execute_persisted_plan_apply(&project.saved_plan(), SystemTime::now()).unwrap();
+
+    assert!(project.object(UNIT_A, "sess003").exists());
+    assert!(project.object(UNIT_B, "sess003").exists());
+    assert!(!project.object(UNIT_A, "sess001").exists());
+    assert!(!project.object(UNIT_B, "sess001").exists());
+}
+
+#[test]
+fn a_busy_cargo_profile_is_skipped_until_its_lock_is_released() {
+    use fs2::FileExt;
+    for layout in [OLD_LAYOUT, UNIT_LAYOUT] {
+        let project = Project::new("locked", layout)
+            .unwrap()
+            .with_one_superseded_set();
+        let document = project.saved_plan();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(project.profile().join(".cargo-lock"))
+            .unwrap();
+        FileExt::lock_exclusive(&lock).unwrap();
+
+        let blocked = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+        assert_eq!(blocked.entries[0].status, ApplyEntryStatus::SkipLocked);
+        assert!(project.object(UNIT_B, "sess001").exists(), "{layout}");
+
+        FileExt::unlock(&lock).unwrap();
+        let released = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+        assert_eq!(released.entries[0].status, ApplyEntryStatus::Deleted);
+        assert!(!project.object(UNIT_B, "sess001").exists(), "{layout}");
+    }
+}
+
+#[test]
+fn a_build_after_planning_makes_the_plan_stale_and_deletes_nothing() {
+    let project = Project::new("stale", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let document = project.saved_plan();
+    project.reuse(UNIT_A, "sess002", "sess003");
+    project.compile(UNIT_B, "sess003", 50, 300);
+
+    let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+    assert_eq!(remaining_objects(&project.objects).len(), 6);
+}
+
+#[test]
+fn validation_reports_the_group_without_locking_or_deleting() {
+    let project = Project::new("validate", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let document = project.saved_plan();
+
+    let report = validate_persisted_plan_for_apply(&document, SystemTime::now()).unwrap();
+
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::WouldDelete);
+    assert_eq!(remaining_objects(&project.objects).len(), 4);
+    assert!(!project.profile().join(".cargo-lock").exists());
+}
+
+#[test]
+fn a_redirected_object_directory_is_never_followed() {
+    use std::os::unix::fs::symlink;
+    let project = Project::new("symlink", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let document = project.saved_plan();
+    let moved = project.root.join("moved-deps");
+    fs::rename(&project.objects, &moved).unwrap();
+    symlink(&moved, &project.objects).unwrap();
+
+    let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+    assert_eq!(remaining_objects(&moved).len(), 4);
+}
+
+#[test]
+fn per_file_policies_plan_grouped_objects_once() {
+    let project = Project::new("balanced", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+
+    let plan = project.plan(PolicyKind::Balanced, &ActiveObservation::not_attempted());
+
+    assert_eq!(superseded_entries(&plan)[0].action, PlanAction::Delete);
+    let planned: Vec<&Path> = plan
+        .entries
+        .iter()
+        .map(|entry| entry.snapshot.path.as_path())
+        .collect();
+    assert!(!planned.contains(&project.object(UNIT_A, "sess001").as_path()));
+    assert!(!planned.contains(&project.object(UNIT_B, "sess001").as_path()));
+    assert!(planned.contains(&project.object(UNIT_B, "sess002").as_path()));
+}
+
+#[test]
+fn a_configured_skip_inside_the_directory_protects_the_group() {
+    let project = Project::new("skip", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let scanner = ScannerOptions {
+        skipped_paths: vec![project.object(UNIT_A, "sess001")],
+        ..ScannerOptions::default()
+    };
+    let plan = build_plan_from_roots_with_active_observation(
+        [&project.root],
+        PolicyKind::Conservative,
+        &scanner,
+        &InventoryOptions::default(),
+        &PlannerOptions::default(),
+        &ActiveObservation::not_attempted(),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert!(superseded_entries(&plan).is_empty());
+}

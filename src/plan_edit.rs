@@ -22,6 +22,7 @@ const CANONICAL_ARTIFACT_CLASSES: &[&str] = &[
     "fingerprint_group_intermediate",
     "stale_deps",
     "stale_incremental",
+    "superseded_objects",
     "deps_output",
     "dep_info",
     "object_metadata",

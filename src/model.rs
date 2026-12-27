@@ -305,6 +305,9 @@ pub enum ArtifactClass {
     FingerprintGroupIntermediate,
     StaleDeps,
     StaleIncremental,
+    /// Object sets left by earlier incremental sessions, grouped per directory.
+    /// The snapshot path is the directory holding them; it is never deleted.
+    SupersededObjects,
     DepsOutput,
     DepInfo,
     ObjectMetadata,
@@ -330,6 +333,7 @@ impl ArtifactClass {
             Self::FingerprintGroupIntermediate => "fingerprint_group_intermediate",
             Self::StaleDeps => "stale_deps",
             Self::StaleIncremental => "stale_incremental",
+            Self::SupersededObjects => "superseded_objects",
             Self::DepsOutput => "deps_output",
             Self::DepInfo => "dep_info",
             Self::ObjectMetadata => "object_metadata",

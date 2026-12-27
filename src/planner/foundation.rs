@@ -107,6 +107,32 @@ fn decide_candidate(
         );
     }
 
+    // Superseded object sets are exempt from the activity protections below, which
+    // would otherwise preserve them for as long as a project is being worked on:
+    // every build refreshes the target's newest mtime and adds another set. The
+    // exemption rests on two things. No later compile, link or fingerprint check
+    // reads an earlier session's set, and the inventory keeps every set that is
+    // current, named by a linked output, or free to keep. Apply then holds the
+    // profile's Cargo lock, so no Cargo build writes the directory while the same
+    // rule is re-evaluated and the files are removed.
+    if artifact_class == ArtifactClass::SupersededObjects {
+        if is_under_keep_size(&snapshot, options) {
+            return PlanEntry::preserved(
+                snapshot,
+                artifact_class,
+                evidence,
+                "artifact size is inside the configured keep-size threshold",
+            );
+        }
+        return PlanEntry::delete(
+            snapshot,
+            artifact_class,
+            evidence,
+            "object sets from earlier incremental sessions are no longer referenced",
+            false,
+        );
+    }
+
     if artifact_class == ArtifactClass::DepsOutput && options.recent_write_keep_window.is_none() {
         return PlanEntry::preserved(
             snapshot,

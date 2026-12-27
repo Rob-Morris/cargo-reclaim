@@ -31,7 +31,7 @@ pub(crate) struct BackgroundCycleRequestContext {
     allow_unattended_whole_target_delete: bool,
     default_whole_target: Option<WholeTargetConfig>,
     background_enabled: bool,
-    retention: crate::config::BackgroundConfig,
+    background: crate::config::BackgroundConfig,
 }
 
 impl BackgroundCycleRequestContext {
@@ -64,7 +64,7 @@ impl BackgroundCycleRequestContext {
                 .unwrap_or(false),
             default_whole_target: config.whole_target,
             background_enabled: config.background.enabled.unwrap_or(true),
-            retention: config.background.clone(),
+            background: config.background.clone(),
         })
     }
 
@@ -126,7 +126,8 @@ impl BackgroundCycleRequestContext {
 
     /// Build a cleanup request for a single background trigger from a decision
     /// already computed by [`decide`](Self::decide), applying the trigger's own
-    /// whole-target mode and active-build disruptiveness.
+    /// whole-target mode and active-build disruptiveness. The second value is a
+    /// problem that did not stop the run and belongs in the service state.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn request(
         &self,
@@ -138,23 +139,36 @@ impl BackgroundCycleRequestContext {
         log_path: PathBuf,
         plan_path: PathBuf,
         now: SystemTime,
-    ) -> BackgroundServiceResult<BackgroundRunRequest> {
+    ) -> BackgroundServiceResult<(BackgroundRunRequest, Option<String>)> {
         let mut planner_options = self.planner_options.clone();
         planner_options.whole_target_mode = whole_target_mode;
         planner_options.interrupt_active_build = interrupt_active_build;
-        if !self.retention.retention.is_empty()
-            && let Some(space) = self.observed_disk_free_space()?
-            && let Some(window) = self
-                .retention
-                .retention_for_free_bytes(space.available_bytes)
-        {
-            planner_options.recent_write_keep_window = Some(
-                planner_options
-                    .recent_write_keep_window
-                    .map_or(window, |normal| normal.min(window)),
-            );
+        // Free space that cannot be read is not pressure: the normal window stays
+        // and the run goes ahead, with the failure reported beside the request.
+        let mut pressure_problem = None;
+        if !self.background.pressure_tiers.is_empty() {
+            match self.observed_disk_free_space() {
+                Ok(space) => {
+                    let tier = space.and_then(|space| {
+                        self.background
+                            .pressure_keep_window_for_free_bytes(space.available_bytes)
+                    });
+                    if let Some(window) = tier {
+                        planner_options.recent_write_keep_window = Some(
+                            planner_options
+                                .recent_write_keep_window
+                                .map_or(window, |normal| normal.min(window)),
+                        );
+                    }
+                }
+                Err(error) => {
+                    pressure_problem = Some(format!(
+                        "disk-pressure retention not applied, normal keep window used: {error}"
+                    ));
+                }
+            }
         }
-        Ok(BackgroundRunRequest {
+        let request = BackgroundRunRequest {
             run_id,
             log_path,
             plan_path,
@@ -169,7 +183,8 @@ impl BackgroundCycleRequestContext {
             created_at: now,
             now,
             expires_at: now + Duration::from_secs(60 * 60),
-        })
+        };
+        Ok((request, pressure_problem))
     }
 
     /// Evaluate a trigger's limiter to decide whether (and how) it will clean.

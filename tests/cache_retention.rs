@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use cargo_reclaim::{
-    InventoryOptions, PlanAction, PlannerOptions, PolicyKind, ScannerOptions,
-    build_plan_from_roots_with_options, parse_config,
+    ConfigError, InventoryOptions, PlanAction, PlannerOptions, PolicyKind, PressureRetention,
+    ScannerOptions, build_plan_from_roots_with_options, parse_config,
 };
 
 #[test]
@@ -28,18 +28,34 @@ recent_write_keep_window = "4h"
 "#,
     )?;
     let gib = 1024 * 1024 * 1024;
-    assert_eq!(config.background.retention_for_free_bytes(50 * gib), None);
-    assert_eq!(config.background.retention_for_free_bytes(40 * gib), None);
     assert_eq!(
-        config.background.retention_for_free_bytes(30 * gib),
+        config
+            .background
+            .pressure_keep_window_for_free_bytes(50 * gib),
+        None
+    );
+    assert_eq!(
+        config
+            .background
+            .pressure_keep_window_for_free_bytes(40 * gib),
+        None
+    );
+    assert_eq!(
+        config
+            .background
+            .pressure_keep_window_for_free_bytes(30 * gib),
         Some(Duration::from_secs(4 * 3600))
     );
     assert_eq!(
-        config.background.retention_for_free_bytes(20 * gib),
+        config
+            .background
+            .pressure_keep_window_for_free_bytes(20 * gib),
         Some(Duration::from_secs(4 * 3600))
     );
     assert_eq!(
-        config.background.retention_for_free_bytes(10 * gib),
+        config
+            .background
+            .pressure_keep_window_for_free_bytes(10 * gib),
         Some(Duration::from_secs(15 * 60))
     );
     assert_eq!(
@@ -55,6 +71,8 @@ fn pressure_retention_rejects_duplicate_thresholds_and_inverted_ages() {
         let input = format!(
             r#"
 version = 1
+[planner]
+recent_write_keep_window = "48h"
 [[background.retention]]
 min_free_disk = "40 GiB"
 recent_write_keep_window = "4h"
@@ -63,7 +81,83 @@ min_free_disk = "{threshold}"
 recent_write_keep_window = "{age}"
 "#
         );
-        assert!(parse_config(&input).is_err());
+        assert!(matches!(
+            parse_config(&input),
+            Err(ConfigError::InvalidPressureRetention)
+        ));
+    }
+}
+
+// The shape in use on a real machine: it must keep loading under the same key.
+#[test]
+fn pressure_retention_loads_a_normal_window_with_two_shorter_tiers() -> Result<(), Box<dyn Error>> {
+    let config = parse_config(
+        r#"
+version = 1
+[planner]
+recent_write_keep_window = "48h"
+[[background.retention]]
+min_free_disk = "40 GiB"
+recent_write_keep_window = "4h"
+[[background.retention]]
+min_free_disk = "20 GiB"
+recent_write_keep_window = "45m"
+"#,
+    )?;
+    let gib = 1024 * 1024 * 1024;
+    assert_eq!(
+        config.recent_write_keep_window,
+        Some(Duration::from_secs(48 * 3600))
+    );
+    assert_eq!(
+        config.background.pressure_tiers,
+        vec![
+            PressureRetention {
+                min_free_disk_bytes: 40 * gib,
+                recent_write_keep_window: Duration::from_secs(4 * 3600),
+            },
+            PressureRetention {
+                min_free_disk_bytes: 20 * gib,
+                recent_write_keep_window: Duration::from_secs(45 * 60),
+            },
+        ]
+    );
+    assert_eq!(
+        config
+            .background
+            .pressure_keep_window_for_free_bytes(19 * gib),
+        Some(Duration::from_secs(45 * 60))
+    );
+    Ok(())
+}
+
+// A tier may only shorten the normal window. With no normal window, or a shorter
+// one, a tier would protect more under pressure than without it.
+#[test]
+fn pressure_retention_needs_a_normal_window_no_shorter_than_any_tier() {
+    let tier = r#"
+[[background.retention]]
+min_free_disk = "40 GiB"
+recent_write_keep_window = "4h"
+"#;
+    for normal in ["", "[planner]\nrecent_write_keep_window = \"1h\"\n"] {
+        let input = format!("version = 1\n{normal}{tier}");
+        assert!(
+            matches!(
+                parse_config(&input),
+                Err(ConfigError::PressureRetentionExceedsKeepWindow)
+            ),
+            "accepted: {input}"
+        );
+    }
+    // Equal to the normal window is allowed, and so is a window from the other keys.
+    for normal in [
+        "[planner]\nrecent_write_keep_window = \"4h\"\n",
+        "[planner]\nkeep_days = 1\n",
+        "[policy]\nkeep_recent_projects = \"7d\"\n",
+    ] {
+        let input = format!("version = 1\n{normal}{tier}");
+        assert!(parse_config(&input).is_ok(), "rejected: {input}");
     }
 }
 

@@ -132,7 +132,8 @@ Each tier shortens `[planner].recent_write_keep_window` while free disk space is
 | `recent_write_keep_window` | duration | The keep window to use while the tier applies.                       |
 
 The tier with the smallest breached threshold wins. Free space equal to a threshold does not breach it.
-A tier can only shorten the normal window, and a tier with a lower threshold must not have a longer window.
+A tier can only shorten the normal window: the config is rejected when no keep window is set (`[planner].recent_write_keep_window`, `[planner].keep_days` or `[policy].keep_recent_projects`), or when a tier's window is longer than it.
+A tier with a lower threshold must not have a longer window.
 Two tiers cannot share a threshold. See [Pressure retention](scheduler.md#pressure-retention).
 
 ## Example

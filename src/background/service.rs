@@ -158,7 +158,7 @@ pub fn run_background_service_with_runtime(
                     KILL_ACTIVE_BUILD_GRACE,
                 );
             }
-            let request = request_context.request(
+            let (request, pressure_problem) = request_context.request(
                 schedule.policy,
                 schedule.whole_target_mode,
                 schedule.interrupt_active_build,
@@ -171,7 +171,7 @@ pub fn run_background_service_with_runtime(
 
             match runner.run_cycle(request) {
                 Ok(_) => {
-                    state.last_problem = None;
+                    state.last_problem = pressure_problem;
                     state.consecutive_failures = 0;
                 }
                 Err(error) => {

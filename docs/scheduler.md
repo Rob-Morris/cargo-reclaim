@@ -169,6 +169,9 @@ With 30 GiB free this run uses a 4-hour window. Below 20 GiB it uses 45 minutes.
 The run log records the window each run used.
 A tier changes only the keep window. It does not change the policy, the classes a policy can delete, or active build protection.
 
+Tiers need a normal window to shorten. A config with tiers is rejected when it sets no keep window, or when a tier's window is longer than the normal one.
+If free disk space cannot be read, the run uses the normal window and `scheduler service status` reports the problem.
+
 ## State retention
 
 Every cycle writes a plan snapshot, and every terminal `apply` writes a report.

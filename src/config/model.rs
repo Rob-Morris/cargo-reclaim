@@ -113,6 +113,17 @@ impl ReclaimConfig {
             })
             .transpose()?
             .unwrap_or_default();
+        let recent_write_keep_window = planner_recent_write_keep_window
+            .or(planner_keep_days_window)
+            .or(policy_keep_recent_projects);
+        // A tier may only shorten the normal window. Without a normal window a
+        // tier would add protection under pressure and drop it all when the disk
+        // recovers, so that shape is refused instead of guessed at.
+        if background.pressure_tiers.iter().any(|tier| {
+            recent_write_keep_window.is_none_or(|normal| tier.recent_write_keep_window > normal)
+        }) {
+            return Err(ConfigError::PressureRetentionExceedsKeepWindow);
+        }
 
         Ok(Self {
             version,
@@ -141,9 +152,7 @@ impl ReclaimConfig {
             background,
             scanner: scanner.unwrap_or_default(),
             scheduler,
-            recent_write_keep_window: planner_recent_write_keep_window
-                .or(planner_keep_days_window)
-                .or(policy_keep_recent_projects),
+            recent_write_keep_window,
             sweep_older_than: planner_sweep_older_than,
             keep_size_bytes: planner_keep_size_bytes,
             keep_rustc_hashes,
@@ -204,7 +213,9 @@ impl PolicyThresholdConfig {
 /// nukes targets. `target_free_disk_bytes` is a budget goal shared by limited runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackgroundConfig {
-    pub retention: Vec<PressureRetention>,
+    /// The `[[background.retention]]` tiers. Named apart from the scheduler's
+    /// state retention, which prunes plans and logs.
+    pub pressure_tiers: Vec<PressureRetention>,
     pub enabled: Option<bool>,
     pub target_free_disk_bytes: Option<u64>,
     pub triggers: Vec<BackgroundTrigger>,
@@ -218,8 +229,8 @@ pub struct PressureRetention {
 }
 
 impl BackgroundConfig {
-    pub fn retention_for_free_bytes(&self, available: u64) -> Option<Duration> {
-        self.retention
+    pub fn pressure_keep_window_for_free_bytes(&self, available: u64) -> Option<Duration> {
+        self.pressure_tiers
             .iter()
             .filter(|tier| available < tier.min_free_disk_bytes)
             .min_by_key(|tier| tier.min_free_disk_bytes)
@@ -377,7 +388,7 @@ impl BackgroundConfig {
             });
         }
 
-        let retention = document
+        let pressure_tiers = document
             .retention
             .into_iter()
             .map(|tier| {
@@ -389,7 +400,7 @@ impl BackgroundConfig {
                 })
             })
             .collect::<Result<Vec<_>, ConfigError>>()?;
-        let mut ordered = retention.iter().collect::<Vec<_>>();
+        let mut ordered = pressure_tiers.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|tier| tier.min_free_disk_bytes);
         if ordered.windows(2).any(|pair| {
             pair[0].min_free_disk_bytes == pair[1].min_free_disk_bytes
@@ -398,7 +409,7 @@ impl BackgroundConfig {
             return Err(ConfigError::InvalidPressureRetention);
         }
         Ok(Self {
-            retention,
+            pressure_tiers,
             enabled: document.enabled,
             target_free_disk_bytes: document
                 .target_free_disk

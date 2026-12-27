@@ -599,37 +599,41 @@ impl Drop for TestTemp {
     }
 }
 
-#[test]
-fn hourly_pressure_retention_changes_age_without_extra_cycles_or_disruption()
--> Result<(), Box<dyn Error>> {
-    struct Capture(Vec<BackgroundRunRequest>);
-    impl BackgroundServiceCycleRunner for Capture {
-        fn run_cycle(
-            &mut self,
-            request: BackgroundRunRequest,
-        ) -> Result<BackgroundRunReport, BackgroundServiceError> {
-            let decision = match &request.trigger {
-                BackgroundRunTrigger::Decision(decision) => decision.clone(),
-                _ => unreachable!("service resolves the trigger before running"),
-            };
-            let report = BackgroundRunReport {
-                run_id: request.run_id.clone(),
-                decision,
-                plan_id: None,
-                apply_report: None,
-            };
-            self.0.push(request);
-            Ok(report)
-        }
+struct CaptureRequests(Vec<BackgroundRunRequest>);
+
+impl BackgroundServiceCycleRunner for CaptureRequests {
+    fn run_cycle(
+        &mut self,
+        request: BackgroundRunRequest,
+    ) -> Result<BackgroundRunReport, BackgroundServiceError> {
+        let decision = match &request.trigger {
+            BackgroundRunTrigger::Decision(decision) => decision.clone(),
+            _ => unreachable!("service resolves the trigger before running"),
+        };
+        let report = BackgroundRunReport {
+            run_id: request.run_id.clone(),
+            decision,
+            plan_id: None,
+            apply_report: None,
+        };
+        self.0.push(request);
+        Ok(report)
     }
-    for (normal, expected) in [("48h", 900), ("1m", 60)] {
-        let temp = TestTemp::new("pressure_retention_request")?;
-        let project = write_project(temp.path())?;
-        let body = format!(
-            r#"
+}
+
+/// One service cycle over `root` with a 48h normal window and two tiers that
+/// any real disk breaches. Returns the request the runner received and the
+/// problem left in the service state.
+fn one_pressure_cycle(
+    temp: &TestTemp,
+    root: &Path,
+    trigger_limiter: &str,
+) -> Result<(BackgroundRunRequest, Option<String>), Box<dyn Error>> {
+    let body = format!(
+        r#"
 roots = [{}]
 [planner]
-recent_write_keep_window = "{normal}"
+recent_write_keep_window = "48h"
 [scheduler]
 mode = "cleanup"
 policy = "conservative"
@@ -638,7 +642,7 @@ allow_unattended_cleanup = true
 enabled = true
 [[background.trigger]]
 every = "1h"
-min_free_disk = "1000000000 GiB"
+{trigger_limiter}
 [[background.retention]]
 min_free_disk = "1000000000 GiB"
 recent_write_keep_window = "4h"
@@ -646,37 +650,69 @@ recent_write_keep_window = "4h"
 min_free_disk = "999999999 GiB"
 recent_write_keep_window = "15m"
 "#,
-            toml_string(&project)
-        );
-        let config_path = write_config(temp.path(), &body)?;
-        let config = load_config_from_path(&config_path)?;
-        let mut runner = Capture(Vec::new());
-        let summary = run_background_service_with_runtime(
-            BackgroundServiceOptions {
-                config_path,
-                state_dir: temp.path().join("state"),
-                log_dir: temp.path().join("logs"),
-                mode: None,
-                max_cycles: Some(1),
-            },
-            &config,
-            &mut FakeClock::new([1_000, 1_100]),
-            &mut FakeSleeper::default(),
-            &mut runner,
-        )?;
-        assert_eq!(summary.cycles_completed, 1);
-        assert_eq!(runner.0.len(), 1);
-        let request = &runner.0[0];
-        assert_eq!(
-            request.planner_options.recent_write_keep_window,
-            Some(Duration::from_secs(expected))
-        );
-        assert!(!request.planner_options.interrupt_active_build);
-        assert_eq!(
-            request.planner_options.whole_target_mode,
-            cargo_reclaim::WholeTargetMode::Off
-        );
-        assert_eq!(request.policy, cargo_reclaim::PolicyKind::Conservative);
-    }
+        toml_string(root)
+    );
+    let config_path = write_config(temp.path(), &body)?;
+    let config = load_config_from_path(&config_path)?;
+    let mut runner = CaptureRequests(Vec::new());
+    let summary = run_background_service_with_runtime(
+        BackgroundServiceOptions {
+            config_path,
+            state_dir: temp.path().join("state"),
+            log_dir: temp.path().join("logs"),
+            mode: None,
+            max_cycles: Some(1),
+        },
+        &config,
+        &mut FakeClock::new([1_000, 1_100]),
+        &mut FakeSleeper::default(),
+        &mut runner,
+    )?;
+    assert_eq!(summary.cycles_completed, 1);
+    assert_eq!(runner.0.len(), 1);
+    Ok((runner.0.remove(0), summary.state.last_problem))
+}
+
+#[test]
+fn hourly_pressure_retention_changes_age_without_extra_cycles_or_disruption()
+-> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("pressure_retention_request")?;
+    let project = write_project(temp.path())?;
+
+    let (request, problem) =
+        one_pressure_cycle(&temp, &project, "min_free_disk = \"1000000000 GiB\"")?;
+
+    assert_eq!(
+        request.planner_options.recent_write_keep_window,
+        Some(Duration::from_secs(900))
+    );
+    assert_eq!(problem, None);
+    assert!(!request.planner_options.interrupt_active_build);
+    assert_eq!(
+        request.planner_options.whole_target_mode,
+        cargo_reclaim::WholeTargetMode::Off
+    );
+    assert_eq!(request.policy, cargo_reclaim::PolicyKind::Conservative);
+    Ok(())
+}
+
+// Free space cannot be read for a root that does not exist. That is not
+// pressure: the run keeps the normal window and the service reports why.
+#[test]
+fn unreadable_free_space_keeps_the_normal_window_and_records_a_problem()
+-> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("pressure_retention_unreadable")?;
+
+    let (request, problem) = one_pressure_cycle(&temp, &temp.path().join("missing-root"), "")?;
+
+    assert_eq!(
+        request.planner_options.recent_write_keep_window,
+        Some(Duration::from_secs(48 * 3600))
+    );
+    let problem = problem.expect("the failed reading is recorded");
+    assert!(
+        problem.contains("disk-pressure retention not applied"),
+        "{problem}"
+    );
     Ok(())
 }

@@ -121,8 +121,10 @@ A set is kept when any of these holds:
 
 Rule 2 is independent of timestamps, so a clock that stepped backwards cannot
 cause the set a binary was linked from to be removed. If a linked output cannot
-be read, or any file of the crate is not a regular file, nothing is reported for
-that crate.
+be read or is a symlink, or any object of the crate is not a regular file,
+nothing is reported for that crate. A symlink is not followed, so what it names
+is unknown. A directory with a linked output's name, such as a `.dSYM` bundle,
+is not a linked output and is ignored.
 
 ### Why the activity protections do not apply
 

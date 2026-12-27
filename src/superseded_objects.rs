@@ -70,8 +70,8 @@ fn parse_object_name(name: &str) -> Option<(&str, &str)> {
 
 #[cfg(unix)]
 mod unix {
-    use std::collections::{BTreeMap, HashMap, HashSet};
-    use std::fs;
+    use std::collections::{BTreeMap, HashSet};
+    use std::fs::{self, Metadata};
     use std::io::{self, Read};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
@@ -80,15 +80,14 @@ mod unix {
     use sha2::{Digest, Sha256};
 
     use crate::hash::format_sha256;
+    use crate::link_tally::LinkTally;
 
     use super::{FINGERPRINT_PREFIX, SupersededObjects, parse_object_name};
 
     struct ObjectFile {
         name: String,
-        len: u64,
         modified: SystemTime,
-        inode: u64,
-        links: u64,
+        metadata: Metadata,
     }
 
     type Sets<T> = BTreeMap<String, Vec<T>>;
@@ -140,10 +139,8 @@ mod unix {
                 }
                 files.push(ObjectFile {
                     name,
-                    len: metadata.len(),
                     modified: metadata.modified()?,
-                    inode: metadata.ino(),
-                    links: metadata.nlink(),
+                    metadata,
                 });
             }
             described.insert(session, files);
@@ -162,7 +159,7 @@ mod unix {
         let mut undecided = Sets::new();
         for (session, files) in sets {
             if files.iter().any(|file| Some(file.modified) == newest) {
-                kept_inodes.extend(files.iter().map(|file| file.inode));
+                kept_inodes.extend(files.iter().map(|file| file.metadata.ino()));
             } else {
                 undecided.insert(session, files);
             }
@@ -178,7 +175,7 @@ mod unix {
         };
         for session in referenced {
             if let Some(files) = undecided.remove(&session) {
-                kept_inodes.extend(files.iter().map(|file| file.inode));
+                kept_inodes.extend(files.iter().map(|file| file.metadata.ino()));
             }
         }
         drop_sets_that_cost_nothing(&mut undecided, &kept_inodes);
@@ -186,7 +183,11 @@ mod unix {
     }
 
     fn drop_sets_that_cost_nothing(sets: &mut Sets<ObjectFile>, kept_inodes: &HashSet<u64>) {
-        sets.retain(|_, files| !files.iter().all(|file| kept_inodes.contains(&file.inode)));
+        sets.retain(|_, files| {
+            !files
+                .iter()
+                .all(|file| kept_inodes.contains(&file.metadata.ino()))
+        });
     }
 
     /// Sessions named by a linked output of `stem`. An rlib or static library
@@ -231,9 +232,18 @@ mod unix {
         // straddles a chunk boundary.
         const CARRY: usize = 1 + SESSION + SUFFIX.len() - 1;
 
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.file_type().is_file() {
+        let file_type = fs::symlink_metadata(path)?.file_type();
+        // A directory such as a `.dSYM` bundle is not a linked output.
+        if file_type.is_dir() {
             return Ok(());
+        }
+        // A link may stand for the linked output, and its target is not read, so
+        // what it names is unknown. That is reported as an unreadable output.
+        if !file_type.is_file() {
+            return Err(io::Error::other(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
         }
         let finder = memchr::memmem::Finder::new(SUFFIX);
         let mut file = fs::File::open(path)?;
@@ -269,29 +279,24 @@ mod unix {
 
     fn summarise(mut files: Vec<ObjectFile>) -> SupersededObjects {
         files.sort_by(|left, right| left.name.cmp(&right.name));
-        let mut links_removed: HashMap<u64, u64> = HashMap::new();
+        // A file that keeps a link outside these files survives their deletion.
+        let mut links = LinkTally::default();
+        let mut counted_bytes = 0_u64;
         let mut hasher = Sha256::new();
         for file in &files {
-            *links_removed.entry(file.inode).or_default() += 1;
+            counted_bytes = counted_bytes.saturating_add(links.count(&file.metadata));
             hasher.update(file.name.as_bytes());
             hasher.update([0]);
-            hasher.update(file.len.to_le_bytes());
-            hasher.update(file.inode.to_le_bytes());
+            hasher.update(file.metadata.len().to_le_bytes());
+            hasher.update(file.metadata.ino().to_le_bytes());
             if let Ok(age) = file.modified.duration_since(SystemTime::UNIX_EPOCH) {
                 hasher.update(age.as_nanos().to_le_bytes());
             }
             hasher.update([0]);
         }
-        let mut reclaimable_bytes = 0_u64;
-        for file in &files {
-            // Count an inode once, and only when no link to it survives.
-            if links_removed.remove(&file.inode) == Some(file.links) {
-                reclaimable_bytes = reclaimable_bytes.saturating_add(file.len);
-            }
-        }
         SupersededObjects {
+            reclaimable_bytes: counted_bytes.saturating_sub(links.surviving_bytes()),
             file_names: files.into_iter().map(|file| file.name).collect(),
-            reclaimable_bytes,
             fingerprint: format!("{FINGERPRINT_PREFIX}{}", format_sha256(&hasher.finalize())),
         }
     }
@@ -484,6 +489,62 @@ mod unix_tests {
         assert_eq!(
             fixture.superseded().file_names,
             names(&fixture, &[(UNIT_A, "sess001")])
+        );
+    }
+
+    /// Three sets where only the oldest-looking one is unreferenced, plus the
+    /// debug map that names `sess002`. Without the map both older sets go.
+    fn two_older_sets_one_named(fixture: &Fixture) -> String {
+        fixture.compile(UNIT_A, "sess001", 10, 100);
+        fixture.compile(UNIT_A, "sess002", 10, 150);
+        fixture.compile(UNIT_A, "sess003", 10, 200);
+        format!(
+            "\0OSO /target/debug/deps/{}\0",
+            file_name(&fixture.object(UNIT_A, "sess002"))
+        )
+    }
+
+    #[test]
+    fn an_unreadable_linked_output_keeps_every_set() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("unreadable_output");
+        let debug_map = two_older_sets_one_named(&fixture);
+        let output = fixture.0.join(STEM);
+        fs::write(&output, debug_map).unwrap();
+        assert_eq!(
+            fixture.superseded().file_names,
+            names(&fixture, &[(UNIT_A, "sess001")])
+        );
+
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&output).is_ok() {
+            // Running as root: permissions do not make the file unreadable.
+            return;
+        }
+
+        assert!(fixture.superseded().file_names.is_empty());
+    }
+
+    #[test]
+    fn a_symlinked_linked_output_keeps_every_set() {
+        let fixture = Fixture::new("symlinked_output");
+        let debug_map = two_older_sets_one_named(&fixture);
+        let moved = fixture.0.join("moved-binary");
+        fs::write(&moved, debug_map).unwrap();
+        std::os::unix::fs::symlink(&moved, fixture.0.join(STEM)).unwrap();
+
+        assert!(fixture.superseded().file_names.is_empty());
+    }
+
+    #[test]
+    fn a_directory_named_like_a_linked_output_is_ignored() {
+        let fixture = Fixture::new("dsym");
+        two_older_sets_one_named(&fixture);
+        fs::create_dir(fixture.0.join(format!("{STEM}.dSYM"))).unwrap();
+
+        assert_eq!(
+            fixture.superseded().file_names,
+            names(&fixture, &[(UNIT_A, "sess001"), (UNIT_A, "sess002")])
         );
     }
 

@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 ### Fixed
 
+- State retention removes temporary plan files left by interrupted writes. They were never cleaned up, and each could be as large as a whole plan.
 - `balanced`, `aggressive`, `sweep` and `custom` classified every `build/<package>` directory as `build_scripts` and planned it for deletion. In Cargo's unit layout that directory holds the package's compiled outputs, so a plan deleted compiled dependencies. Those directories are now preserved, and apply refuses a saved `build_scripts` entry whose directory holds build units. Old-layout build-script output stays removable, and whole-target deletion is unchanged.
 - Aggregate incremental-cache inventory honors equivalent configured descendant skip paths containing `..`, preserving the entire skipped cache.
 - Finite cache-maintenance guards explicitly release Cargo profile locks on success and validation failure, even when an inherited or duplicated descriptor remains open.

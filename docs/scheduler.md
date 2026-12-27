@@ -169,6 +169,7 @@ Snapshots for large workspaces reach hundreds of megabytes. Retention keeps the 
 
 - Pruning runs at service startup and after every cycle.
 - Pruning removes the oldest files first. It never removes the newest plan.
+- Pruning also removes temporary plan files that an interrupted write left more than an hour ago.
 - Logs rotate by rename, so a writer that holds the old file descriptor cannot lose a record.
 - A pruning error does not stop the cycle. The error appears in `scheduler service status`.
 

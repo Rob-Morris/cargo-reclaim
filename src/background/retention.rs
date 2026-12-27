@@ -31,6 +31,9 @@ pub const DEFAULT_KEEP_REPORTS: usize = 32;
 pub const DEFAULT_MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
 /// Rotated generations kept (`runs.jsonl.1`, `runs.jsonl.2`, …).
 pub const DEFAULT_KEEP_ROTATED_LOGS: usize = 2;
+/// Age past which a plan's temporary file belongs to a write that never finished.
+/// A live write renames its file within seconds.
+const ABANDONED_WRITE_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Resolved retention limits. `None` on a budget means that budget is not enforced;
 /// the remaining budgets still are.
@@ -76,6 +79,8 @@ impl StateRetentionPolicy {
 pub struct StateRetentionOutcome {
     pub removed_plans: usize,
     pub removed_reports: usize,
+    /// Temporary files left in the plans directory by interrupted writes.
+    pub removed_temp_files: usize,
     pub reclaimed_bytes: u64,
     pub rotated_logs: usize,
 }
@@ -88,6 +93,7 @@ impl StateRetentionOutcome {
     fn merge(&mut self, other: Self) {
         self.removed_plans += other.removed_plans;
         self.removed_reports += other.removed_reports;
+        self.removed_temp_files += other.removed_temp_files;
         self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(other.reclaimed_bytes);
         self.rotated_logs += other.rotated_logs;
     }
@@ -126,7 +132,8 @@ impl Error for StateRetentionError {
 pub type StateRetentionResult<T> = Result<T, StateRetentionError>;
 
 /// Prune the plans directory: newest-first, honouring count, age, and byte budgets.
-/// The newest plan is always kept.
+/// The newest plan is always kept. Temporary files of interrupted plan writes are
+/// removed too; they are never a usable plan, so no budget applies to them.
 pub fn prune_plans_dir(
     plans_dir: &Path,
     policy: &StateRetentionPolicy,
@@ -142,9 +149,11 @@ pub fn prune_plans_dir(
         policy.max_plans_bytes,
         now,
     )?;
+    let abandoned = remove_abandoned_plan_writes(plans_dir, now)?;
     Ok(StateRetentionOutcome {
         removed_plans: removed.count,
-        reclaimed_bytes: removed.bytes,
+        removed_temp_files: abandoned.count,
+        reclaimed_bytes: removed.bytes.saturating_add(abandoned.bytes),
         ..StateRetentionOutcome::default()
     })
 }
@@ -266,7 +275,7 @@ fn prune_timestamped_dir(
     max_bytes: Option<u64>,
     now: SystemTime,
 ) -> StateRetentionResult<PruneTally> {
-    let mut files = match read_state_files(dir)? {
+    let mut files = match read_state_files(dir, is_json_file)? {
         Some(files) => files,
         None => return Ok(PruneTally::default()),
     };
@@ -310,8 +319,42 @@ fn prune_timestamped_dir(
     Ok(tally)
 }
 
+/// A plan is written to `.<plan>.json.tmp` and renamed into place, so a crash or a
+/// full disk leaves the temporary file, up to the size of a whole plan.
+fn remove_abandoned_plan_writes(
+    plans_dir: &Path,
+    now: SystemTime,
+) -> StateRetentionResult<PruneTally> {
+    let mut tally = PruneTally::default();
+    for file in read_state_files(plans_dir, is_plan_temp_file)?.unwrap_or_default() {
+        let abandoned = now
+            .duration_since(file.modified)
+            .is_ok_and(|age| age > ABANDONED_WRITE_AGE);
+        if abandoned {
+            remove_file_if_present(&file.path)?;
+            tally.count += 1;
+            tally.bytes = tally.bytes.saturating_add(file.size);
+        }
+    }
+    Ok(tally)
+}
+
+fn is_plan_temp_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('.') && name.ends_with(".json.tmp"))
+}
+
+fn is_json_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "json")
+}
+
 /// `Ok(None)` when the directory does not exist yet — nothing to prune, not an error.
-fn read_state_files(dir: &Path) -> StateRetentionResult<Option<Vec<StateFile>>> {
+fn read_state_files(
+    dir: &Path,
+    include: fn(&Path) -> bool,
+) -> StateRetentionResult<Option<Vec<StateFile>>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -322,7 +365,7 @@ fn read_state_files(dir: &Path) -> StateRetentionResult<Option<Vec<StateFile>>> 
     for entry in entries {
         let entry = entry.map_err(|source| io_error(dir, source))?;
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
+        if !include(&path) {
             continue;
         }
         let metadata = match entry.metadata() {
@@ -557,6 +600,28 @@ mod tests {
             prune_plans_dir(&missing, &policy, now)
                 .expect("missing dir is not an error")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn removes_temporary_files_of_interrupted_plan_writes() {
+        let temp = TempDir::new("abandoned");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let long_ago = now - ABANDONED_WRITE_AGE - Duration::from_secs(1);
+        write_plan(&temp.path, ".plan-0.json.tmp", 100, long_ago);
+        write_plan(&temp.path, ".plan-1.json.tmp", 100, now);
+        write_plan(&temp.path, "notes.tmp", 100, long_ago);
+        write_plan(&temp.path, "plan-0.json", 100, long_ago);
+
+        let outcome =
+            prune_plans_dir(&temp.path, &StateRetentionPolicy::default(), now).expect("prune");
+
+        assert_eq!(outcome.removed_temp_files, 1);
+        assert_eq!(outcome.removed_plans, 0);
+        assert_eq!(outcome.reclaimed_bytes, 100);
+        assert_eq!(
+            names(&temp.path),
+            vec![".plan-1.json.tmp", "notes.tmp", "plan-0.json"]
         );
     }
 

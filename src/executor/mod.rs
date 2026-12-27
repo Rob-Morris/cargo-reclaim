@@ -12,6 +12,8 @@ use crate::persistence::{
     PersistedPlan, PersistedPlanEntry, PlanPersistenceResult, ensure_plan_usable,
 };
 
+use crate::planner::is_within_keep_window;
+
 use self::activity::ApplyActivity;
 use self::revalidate::{delete_revalidated_entry, not_planned_for_deletion, revalidate_entry};
 
@@ -146,12 +148,10 @@ fn delete_cache_entry_locked(
 ) -> ApplyEntryResult {
     let path = std::path::Path::new(&entry.snapshot.path);
     if let Some(seconds) = keep_seconds {
-        let measurement = crate::inventory::measure_incremental(path);
-        let old_enough = measurement.as_ref().is_ok_and(|(_, newest)| {
-            newest.is_some_and(|modified| {
-                now.duration_since(modified)
-                    .is_ok_and(|age| age >= std::time::Duration::from_secs(seconds))
-            })
+        let window = std::time::Duration::from_secs(seconds);
+        // A cache whose newest write cannot be read is not known to be old enough.
+        let old_enough = crate::inventory::measure_incremental(path).is_ok_and(|(_, newest)| {
+            newest.is_some_and(|modified| !is_within_keep_window(modified, window, now))
         });
         if !old_enough {
             return skipped(
@@ -179,24 +179,26 @@ fn skipped(
     )
 }
 
-#[cfg(test)]
+// The fixtures set directory times, which needs Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
     use crate::{
-        ArtifactClass, InventoryOptions, PathKind, PathSnapshot, Plan, PlanAction, PlanCommandKind,
-        PlanEntry, PlanInput, PlanInvocation, PlannerOptions, PolicyKind, SavePlanOptions,
-        ScannerOptions, TargetEvidence, persist_plan,
+        ArtifactClass, InventoryOptions, PathKind, PathSnapshot, PersistedPlan, Plan, PlanAction,
+        PlanCommandKind, PlanEntry, PlanInput, PlanInvocation, PlannerOptions, PolicyKind,
+        SavePlanOptions, ScannerOptions, TargetEvidence, persist_plan,
     };
 
-    // `interrupt_active_build` waives the target-wide activity recheck, leaving the
-    // under-lock descendant-age check as the only recent-write protection.
-    #[test]
-    fn interrupting_builds_still_rechecks_cache_descendant_age_under_the_lock() {
+    const WINDOW: Duration = Duration::from_secs(60);
+
+    /// A saved plan to delete one incremental cache whose every path was last
+    /// written at `written_at`, under a keep window of [`WINDOW`].
+    fn cache_plan(name: &str, written_at: SystemTime) -> (std::path::PathBuf, PersistedPlan) {
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "reclaim_cache_age_{}_{}",
+            "reclaim_cache_age_{name}_{}_{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -207,9 +209,16 @@ mod tests {
         fs::create_dir_all(cache.join("session")).unwrap();
         fs::write(cache.join("session/cache.bin"), b"abc").unwrap();
         fs::write(root.join("target/debug/.cargo-lock"), b"").unwrap();
-        let modified = fs::metadata(&cache).unwrap().modified().ok();
+        for path in [
+            cache.join("session/cache.bin"),
+            cache.join("session"),
+            cache.clone(),
+        ] {
+            let file = fs::File::options().read(true).open(path).unwrap();
+            file.set_modified(written_at).unwrap();
+        }
         let entry = PlanEntry::new(
-            PathSnapshot::with_details(&cache, 3, PathKind::Directory, modified).unwrap(),
+            PathSnapshot::with_details(&cache, 3, PathKind::Directory, Some(written_at)).unwrap(),
             ArtifactClass::Incremental,
             TargetEvidence::project_context("Cargo.toml").unwrap(),
             PlanAction::Delete,
@@ -217,16 +226,15 @@ mod tests {
             false,
         )
         .unwrap();
-        let created_at = UNIX_EPOCH + Duration::from_secs(1_000);
         let planner_options = PlannerOptions {
-            recent_write_keep_window: Some(Duration::from_secs(60)),
+            recent_write_keep_window: Some(WINDOW),
             ..PlannerOptions::default()
         };
         let document = persist_plan(
             &Plan::new(PlanInput::from_root(&root).unwrap(), vec![entry]),
             SavePlanOptions {
-                created_at,
-                expires_at: created_at + Duration::from_secs(1_000),
+                created_at: UNIX_EPOCH,
+                expires_at: written_at + Duration::from_secs(10_000),
                 interactive_selection_modified: false,
                 invocation: PlanInvocation::new(
                     PlanCommandKind::Plan,
@@ -238,15 +246,43 @@ mod tests {
             },
         )
         .unwrap();
+        (root, document)
+    }
+
+    // `interrupt_active_build` waives the target-wide activity recheck, leaving the
+    // under-lock descendant-age check as the only recent-write protection.
+    #[test]
+    fn interrupting_builds_still_rechecks_cache_descendant_age_under_the_lock() {
+        let written_at = UNIX_EPOCH + Duration::from_secs(1_000);
+        let (root, document) = cache_plan("recent", written_at);
 
         let report =
-            execute_immediate_plan_apply(&document, created_at + Duration::from_secs(100), true)
+            execute_immediate_plan_apply(&document, written_at + Duration::from_secs(10), true)
                 .unwrap();
 
-        let preserved = cache.join("session/cache.bin").exists();
+        let preserved = root
+            .join("target/debug/incremental/session/cache.bin")
+            .exists();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
         assert!(report.entries[0].reason.contains("descendant writes"));
         assert!(preserved);
+    }
+
+    // Planning protects a write whose age equals the window, so apply must too.
+    #[test]
+    fn a_cache_written_exactly_one_window_ago_is_still_protected() {
+        let written_at = UNIX_EPOCH + Duration::from_secs(1_000);
+        for (age, expected) in [
+            (WINDOW, ApplyEntryStatus::SkipStalePlan),
+            (WINDOW + Duration::from_nanos(1), ApplyEntryStatus::Deleted),
+        ] {
+            let (root, document) = cache_plan("boundary", written_at);
+
+            let report = execute_immediate_plan_apply(&document, written_at + age, true).unwrap();
+
+            fs::remove_dir_all(&root).unwrap();
+            assert_eq!(report.entries[0].status, expected, "age {age:?}");
+        }
     }
 }

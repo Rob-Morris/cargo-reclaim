@@ -8,7 +8,8 @@ use crate::link_tally::LinkTally;
 use crate::model::{ArtifactClass, PathKind, PathSnapshot, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 
-use super::foundation::{InventoryOptions, is_configured_skipped, lexically_normalize};
+use super::foundation::{InventoryOptions, overlaps_configured_skip};
+use super::profiles::{child_directories, profile_directories};
 
 /// Measure only incremental caches; do not enumerate dependency artifacts.
 pub(crate) fn incremental_candidates(
@@ -18,73 +19,38 @@ pub(crate) fn incremental_candidates(
     options: &InventoryOptions,
 ) -> ReclaimResult<Vec<PlannerCandidate>> {
     let mut candidates = Vec::new();
-    collect_profiles(root, root, 0, evidence, context, options, &mut candidates)?;
+    for profile in profile_directories(root, options)? {
+        for (path, _) in child_directories(&profile, options)? {
+            let relative =
+                path.strip_prefix(root)
+                    .map_err(|error| ReclaimError::InventoryRead {
+                        path: path.clone(),
+                        message: error.to_string(),
+                    })?;
+            if classify_target_relative_path(relative) == ArtifactClass::Incremental
+                && !overlaps_configured_skip(&path, options)
+            {
+                candidates.push(cache_candidate(&path, evidence, context)?);
+            }
+        }
+    }
     Ok(candidates)
 }
 
-fn collect_profiles(
-    root: &Path,
-    directory: &Path,
-    depth: usize,
+fn cache_candidate(
+    path: &Path,
     evidence: &TargetEvidence,
     context: &TargetContext,
-    options: &InventoryOptions,
-    candidates: &mut Vec<PlannerCandidate>,
-) -> ReclaimResult<()> {
-    for entry in fs::read_dir(directory).map_err(|error| read_error(directory, error))? {
-        let entry = entry.map_err(|error| read_error(directory, error))?;
-        let path = entry.path();
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(read_error(&path, error)),
-        };
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || is_configured_skipped(&path, options)
-        {
-            continue;
-        }
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|error| ReclaimError::InventoryRead {
-                path: path.clone(),
-                message: error.to_string(),
-            })?;
-        let class = classify_target_relative_path(relative);
-        if class == ArtifactClass::Incremental && depth > 0 {
-            let normalized_path = lexically_normalize(&path);
-            if options
-                .skipped_paths
-                .iter()
-                .any(|skip| lexically_normalize(skip).starts_with(&normalized_path))
-            {
-                continue;
-            }
-            let (bytes, newest) = measure_incremental(&path)?;
-            let snapshot = PathSnapshot::with_details(
-                &path,
-                bytes,
-                PathKind::Directory,
-                metadata.modified().ok(),
-            )?;
-            let mut candidate = PlannerCandidate::new(snapshot, class, evidence.clone())
-                .with_target_context(context.clone());
-            candidate.target_newest_modified = newest;
-            candidates.push(candidate);
-        } else if depth < 2 && class == ArtifactClass::Unknown {
-            collect_profiles(
-                root,
-                &path,
-                depth + 1,
-                evidence,
-                context,
-                options,
-                candidates,
-            )?;
-        }
-    }
-    Ok(())
+) -> ReclaimResult<PlannerCandidate> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| read_error(path, error))?;
+    let (bytes, newest) = measure_incremental(path)?;
+    let snapshot =
+        PathSnapshot::with_details(path, bytes, PathKind::Directory, metadata.modified().ok())?;
+    let mut candidate =
+        PlannerCandidate::new(snapshot, ArtifactClass::Incremental, evidence.clone())
+            .with_target_context(context.clone());
+    candidate.target_newest_modified = newest;
+    Ok(candidate)
 }
 
 /// The bytes deleting the cache frees and its newest descendant write. Objects

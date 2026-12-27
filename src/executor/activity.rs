@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::active_process::{
     ActiveObservationProvider, ActiveObservationScope, platform_active_observation_provider,
 };
+use crate::inventory::target_has_recent_write;
 use crate::persistence::{PersistedPlan, PersistedPlanEntry};
 use crate::planner::{ActiveObservation, TargetContext, active_skip_reason};
 use crate::scanner::{ScanItem, ScannerOptions, scan_roots};
@@ -148,7 +148,7 @@ impl ApplyActivity {
         }
         let reason = active_skip_reason(Some(context), &self.observation).or_else(|| {
             self.window.and_then(|window| {
-                match has_recent_write(root, &self.skipped, self.now, window) {
+                match target_has_recent_write(root, &self.skipped, self.now, window) {
                     Ok(true) => Some(
                         "target was written within the recent-write keep window after planning"
                             .to_string(),
@@ -176,39 +176,10 @@ fn normalize_context(context: &mut TargetContext) -> std::io::Result<()> {
     Ok(())
 }
 
-fn has_recent_write(
-    root: &Path,
-    skipped: &[PathBuf],
-    now: SystemTime,
-    window: Duration,
-) -> std::io::Result<bool> {
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(path) = pending.pop() {
-        if skipped.iter().any(|skip| path.starts_with(skip)) {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        let modified = metadata.modified()?;
-        if now
-            .duration_since(modified)
-            .map_or(true, |age| age <= window)
-        {
-            return Ok(true);
-        }
-        if metadata.is_dir() {
-            for entry in fs::read_dir(path)? {
-                pending.push(entry?.path());
-            }
-        }
-    }
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::planner::{CargoTool, ObservedCargoProcess};
 

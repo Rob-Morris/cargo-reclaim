@@ -418,22 +418,29 @@ fn is_recently_modified(
     is_modified_within(modified, options.recent_write_keep_window, now)
 }
 
-/// Whether `modified` falls within `window` of `now`. No window ⇒ never within
-/// (nothing protected); an unreadable/future mtime is treated as within (protect).
+/// Whether `modified` falls within `window` of `now`. No window, or no known
+/// time, protects nothing here.
 fn is_modified_within(
     modified: &Option<SystemTime>,
     window: Option<Duration>,
     now: SystemTime,
 ) -> bool {
-    let Some(window) = window else {
-        return false;
-    };
-    let Some(modified) = *modified else {
-        return false;
-    };
+    match (modified, window) {
+        (Some(modified), Some(window)) => is_within_keep_window(*modified, window, now),
+        _ => false,
+    }
+}
+
+/// The one keep-window rule, for planning and for apply: a write is protected
+/// while its age is at most the window. A time in the future has no age and is
+/// protected too.
+pub(crate) fn is_within_keep_window(
+    modified: SystemTime,
+    window: Duration,
+    now: SystemTime,
+) -> bool {
     now.duration_since(modified)
-        .map(|age| age <= window)
-        .unwrap_or(true)
+        .map_or(true, |age| age <= window)
 }
 
 /// Whether an artifact is old enough for the `Sweep` policy to reclaim it. An

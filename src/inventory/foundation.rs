@@ -106,6 +106,16 @@ pub(super) fn is_configured_skipped(path: &Path, options: &InventoryOptions) -> 
     })
 }
 
+/// True when a configured skip is at, above or inside `directory`. A directory
+/// candidate is deleted whole, so a skip anywhere in it protects all of it.
+pub(super) fn overlaps_configured_skip(directory: &Path, options: &InventoryOptions) -> bool {
+    let directory = lexically_normalize(directory);
+    options.skipped_paths.iter().any(|skip| {
+        let skip = lexically_normalize(skip);
+        directory.starts_with(&skip) || skip.starts_with(&directory)
+    })
+}
+
 pub(super) fn lexically_normalize(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
 

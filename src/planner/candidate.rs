@@ -15,6 +15,8 @@ pub struct PlannerCandidate {
     /// that the target has an active build — one the point-in-time process scan
     /// can miss. Set once per target after all candidates are collected; `None`
     /// for direct callers that plan a candidate without a target-wide walk.
+    /// The conservative inventory stops its walk at the first write inside the
+    /// keep window and records the planning time, which is all the planner needs.
     pub target_newest_modified: Option<SystemTime>,
 }
 

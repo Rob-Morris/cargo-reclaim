@@ -54,6 +54,19 @@ permission to delete an entire target or compiled outputs.
 
 The conservative planner measures each `incremental` directory as one aggregate
 candidate, avoiding dependency fingerprint and per-file classification passes.
+One walker finds the profile directories for caches and superseded objects
+alike.
+
+When a keep window is set, the planner asks the same question apply asks: was
+anything in the target written inside the window? One function answers it for
+both. It reads metadata only, stops at the first recent write, does not enter
+configured skips, and protects a write whose age equals the window. A path that
+vanishes or cannot be read during the walk counts as activity, so the caches
+are preserved and the plan still completes. Without this a plan offered caches
+of a target with a recent dependency write, apply refused them, and a budgeted
+run that chose them freed nothing. Without a keep window the target is not
+walked.
+
 Candidate age is the newest descendant write, not the cache directory's own
 mtime. Configured skips use the inventory's lexical path normalization; a
 skipped descendant protects its aggregate cache even when an equivalent path

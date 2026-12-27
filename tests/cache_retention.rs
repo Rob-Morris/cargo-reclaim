@@ -1,7 +1,9 @@
 mod common;
 
 use std::error::Error;
-use std::fs::{self, File, FileTimes};
+use std::fs;
+#[cfg(unix)]
+use std::fs::{File, FileTimes};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -106,6 +108,8 @@ fn conservative_inventory_measures_caches_and_preserves_compiled_outputs()
     Ok(())
 }
 
+// Setting a directory's time opens the directory, which only Unix allows.
+#[cfg(unix)]
 #[test]
 fn conservative_inventory_uses_latest_descendant_write_and_respects_skips()
 -> Result<(), Box<dyn Error>> {
@@ -185,6 +189,244 @@ fn conservative_inventory_normalizes_descendant_skip_paths() -> Result<(), Box<d
             assert_eq!(fs::read(cache.join("session/cache"))?, b"protected");
         }
     }
+    Ok(())
+}
+
+/// A project whose target has, in each profile, an incremental cache beside a
+/// `tmp` directory and outputs, all last written `age` ago.
+#[cfg(unix)]
+fn idle_project(temp: &Temp, name: &str, cache_bytes: usize, age: Duration) -> PathBuf {
+    let project = temp.0.join(name);
+    let target = project.join("target");
+    fs::create_dir_all(target.join("tmp")).unwrap();
+    fs::write(project.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+    fs::write(target.join("tmp/scratch"), b"tmp").unwrap();
+    for profile in ["debug", "aarch64-apple-darwin/release"] {
+        let profile = target.join(profile);
+        fs::create_dir_all(profile.join("incremental/session")).unwrap();
+        fs::create_dir_all(profile.join("tmp")).unwrap();
+        fs::create_dir_all(profile.join("deps")).unwrap();
+        fs::create_dir_all(profile.join(".fingerprint/unit")).unwrap();
+        fs::write(
+            profile.join("incremental/session/cache"),
+            vec![0; cache_bytes],
+        )
+        .unwrap();
+        fs::write(profile.join("tmp/scratch"), b"tmp").unwrap();
+        fs::write(profile.join("deps/libdep.rlib"), b"rlib").unwrap();
+        common::leave_cargo_lock(&profile).unwrap();
+    }
+    set_modified_recursively(&target, SystemTime::now() - age);
+    project
+}
+
+#[cfg(unix)]
+fn set_modified_recursively(path: &std::path::Path, modified: SystemTime) {
+    if path.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            set_modified_recursively(&entry.unwrap().path(), modified);
+        }
+    }
+    File::open(path).unwrap().set_modified(modified).unwrap();
+}
+
+#[cfg(unix)]
+fn conservative_plan(
+    roots: &[&PathBuf],
+    scanner: &ScannerOptions,
+    options: &PlannerOptions,
+) -> cargo_reclaim::Plan {
+    build_plan_from_roots_with_options(
+        roots.iter().copied(),
+        PolicyKind::Conservative,
+        scanner,
+        &InventoryOptions::default(),
+        options,
+        SystemTime::now(),
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn actions(
+    plan: &cargo_reclaim::Plan,
+    class: cargo_reclaim::ArtifactClass,
+) -> Vec<(&std::path::Path, &PlanAction)> {
+    plan.entries
+        .iter()
+        .filter(|entry| entry.artifact_class == class)
+        .map(|entry| (entry.snapshot.path.as_path(), &entry.action))
+        .collect()
+}
+
+#[cfg(unix)]
+const HOUR: Duration = Duration::from_secs(3600);
+
+// The policy, the README and the docs promise these two classes and no other.
+// Each must be plannable from a real tree, in every profile.
+#[cfg(unix)]
+#[test]
+fn conservative_plans_every_class_the_policy_may_delete() -> Result<(), Box<dyn Error>> {
+    use cargo_reclaim::ArtifactClass;
+    let temp = Temp::new()?;
+    let project = idle_project(&temp, "app", 5, 72 * HOUR);
+    let target = project.join("target");
+    // Two sessions of one crate: the earlier set is superseded.
+    let deps = target.join("debug/deps");
+    let object = |session: &str| {
+        deps.join(format!(
+            "app-0123456789abcdef.05f7wqr8ve387sbhs8fweuy8t.{session}.rcgu.o"
+        ))
+    };
+    fs::write(object("sess001"), b"old")?;
+    fs::write(object("sess002"), b"new")?;
+    File::open(object("sess001"))?.set_modified(SystemTime::now() - 80 * HOUR)?;
+    File::open(object("sess002"))?.set_modified(SystemTime::now() - 79 * HOUR)?;
+    File::open(&deps)?.set_modified(SystemTime::now() - 72 * HOUR)?;
+    let options = PlannerOptions {
+        recent_write_keep_window: Some(48 * HOUR),
+        ..Default::default()
+    };
+
+    let plan = conservative_plan(&[&project], &ScannerOptions::default(), &options);
+
+    let deleted = |class| {
+        let mut paths = actions(&plan, class)
+            .into_iter()
+            .filter(|(_, action)| **action == PlanAction::Delete)
+            .map(|(path, _)| path.strip_prefix(&target).unwrap().to_path_buf())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    };
+    assert_eq!(
+        deleted(ArtifactClass::Incremental),
+        [
+            "aarch64-apple-darwin/release/incremental",
+            "debug/incremental"
+        ]
+        .map(PathBuf::from)
+    );
+    assert_eq!(
+        deleted(ArtifactClass::SupersededObjects),
+        [PathBuf::from("debug/deps")]
+    );
+    for entry in &plan.entries {
+        assert!(
+            PolicyKind::is_conservative_removable_class(entry.artifact_class),
+            "conservative planned {:?}",
+            entry.artifact_class
+        );
+    }
+    Ok(())
+}
+
+// Apply refuses a cache while anything in its target was written inside the keep
+// window. Planning must refuse it too, or a budget spends itself on that cache
+// and the run frees nothing.
+#[cfg(unix)]
+#[test]
+fn a_budget_passes_over_an_active_target_for_an_idle_one() -> Result<(), Box<dyn Error>> {
+    use cargo_reclaim::ArtifactClass;
+    let temp = Temp::new()?;
+    let active = idle_project(&temp, "active", 100, 72 * HOUR);
+    let idle = idle_project(&temp, "idle", 50, 72 * HOUR);
+    // A build wrote a dependency output; the caches themselves are old.
+    fs::write(active.join("target/debug/deps/libdep.rlib"), b"rebuilt")?;
+    let options = PlannerOptions {
+        recent_write_keep_window: Some(48 * HOUR),
+        minimum_reclaim_bytes: Some(40),
+        ..Default::default()
+    };
+
+    let plan = conservative_plan(&[&active, &idle], &ScannerOptions::default(), &options);
+
+    for (path, action) in actions(&plan, ArtifactClass::Incremental) {
+        if path.starts_with(&active) {
+            assert_eq!(*action, PlanAction::SkipActive, "{}", path.display());
+        }
+    }
+    let idle_deletes = plan
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.snapshot.path.starts_with(&idle) && entry.action == PlanAction::Delete
+        })
+        .map(|entry| entry.snapshot.size_bytes)
+        .sum::<u64>();
+    assert!(idle_deletes >= 40, "the idle target must meet the budget");
+    Ok(())
+}
+
+// The keep-window walk must not turn an unreadable or vanishing path into a
+// failed plan: it means the target cannot be shown to be idle.
+#[cfg(unix)]
+#[test]
+fn a_target_that_cannot_be_walked_is_treated_as_active() -> Result<(), Box<dyn Error>> {
+    use cargo_reclaim::ArtifactClass;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new()?;
+    let project = idle_project(&temp, "app", 5, 72 * HOUR);
+    let unreadable = project.join("target/debug/.fingerprint");
+    let options = PlannerOptions {
+        recent_write_keep_window: Some(48 * HOUR),
+        ..Default::default()
+    };
+
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))?;
+    let plan = build_plan_from_roots_with_options(
+        [&project],
+        PolicyKind::Conservative,
+        &ScannerOptions::default(),
+        &InventoryOptions::default(),
+        &options,
+        SystemTime::now(),
+    );
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755))?;
+
+    let plan = plan?;
+    let caches = actions(&plan, ArtifactClass::Incremental);
+    assert_eq!(caches.len(), 2);
+    assert!(
+        caches
+            .iter()
+            .all(|(_, action)| **action == PlanAction::SkipActive),
+        "{caches:?}"
+    );
+    Ok(())
+}
+
+// Without a keep window nothing asks whether the target is active, so the
+// target is not walked and an unreadable directory changes nothing.
+#[cfg(unix)]
+#[test]
+fn the_target_is_walked_only_when_a_keep_window_is_set() -> Result<(), Box<dyn Error>> {
+    use cargo_reclaim::ArtifactClass;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new()?;
+    let project = idle_project(&temp, "app", 5, HOUR);
+    let unreadable = project.join("target/debug/.fingerprint");
+
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))?;
+    let plan = build_plan_from_roots_with_options(
+        [&project],
+        PolicyKind::Conservative,
+        &ScannerOptions::default(),
+        &InventoryOptions::default(),
+        &PlannerOptions::default(),
+        SystemTime::now(),
+    );
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755))?;
+
+    let plan = plan?;
+    let caches = actions(&plan, ArtifactClass::Incremental);
+    assert_eq!(caches.len(), 2);
+    assert!(
+        caches
+            .iter()
+            .all(|(_, action)| **action == PlanAction::Delete)
+    );
     Ok(())
 }
 

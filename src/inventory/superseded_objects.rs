@@ -1,15 +1,14 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::cargo_layout::object_directories;
-use crate::classifier::classify_target_relative_path;
 use crate::error::{ReclaimError, ReclaimResult};
 use crate::model::{ArtifactClass, PathKind, PathSnapshot, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 use crate::superseded_objects;
 
-use super::foundation::{InventoryOptions, is_configured_skipped, lexically_normalize};
+use super::foundation::{InventoryOptions, overlaps_configured_skip};
+use super::profiles::profile_directories;
 
 /// One candidate per directory keeps plans small: a busy crate leaves thousands
 /// of superseded objects in a single `deps/` or unit `out/` directory.
@@ -85,66 +84,6 @@ pub(crate) fn append_superseded_object_candidates(
     candidates.retain(|candidate| !grouped_files.contains(candidate.snapshot.path.as_path()));
     candidates.extend(groups.into_iter().map(|group| group.candidate));
     Ok(())
-}
-
-/// Profile directories sit directly under the target root or under a target
-/// triple. The classifier decides which names can be profiles; a triple's name
-/// can also be a profile's, so both depths are always considered.
-fn profile_directories(
-    target_root: &Path,
-    options: &InventoryOptions,
-) -> ReclaimResult<Vec<PathBuf>> {
-    let mut profiles = Vec::new();
-    for (path, name) in child_directories(target_root, options)? {
-        for (nested_path, nested_name) in child_directories(&path, options)? {
-            if is_profile(&name.join(nested_name)) {
-                profiles.push(nested_path);
-            }
-        }
-        if is_profile(&name) {
-            profiles.push(path);
-        }
-    }
-    Ok(profiles)
-}
-
-fn is_profile(target_relative: &Path) -> bool {
-    classify_target_relative_path(target_relative.join("incremental")) == ArtifactClass::Incremental
-}
-
-fn child_directories(
-    directory: &Path,
-    options: &InventoryOptions,
-) -> ReclaimResult<Vec<(PathBuf, PathBuf)>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(read_error(directory, error)),
-    };
-    let mut children = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| read_error(directory, error))?;
-        let path = entry.path();
-        let is_directory = entry
-            .file_type()
-            .map_err(|error| read_error(&path, error))?
-            .is_dir();
-        if is_directory && !is_configured_skipped(&path, options) {
-            children.push((path, PathBuf::from(entry.file_name())));
-        }
-    }
-    children.sort();
-    Ok(children)
-}
-
-/// A skip at, above or inside the directory protects the whole group.
-fn overlaps_configured_skip(directory: &Path, options: &InventoryOptions) -> bool {
-    let directory = lexically_normalize(directory);
-    is_configured_skipped(&directory, options)
-        || options
-            .skipped_paths
-            .iter()
-            .any(|skip| lexically_normalize(skip).starts_with(&directory))
 }
 
 fn read_error(path: &Path, error: io::Error) -> ReclaimError {

@@ -2,6 +2,8 @@ mod contents;
 mod fingerprint;
 mod foundation;
 mod incremental;
+mod profiles;
+mod recent_write;
 mod snapshot;
 mod stale_deps;
 mod stale_incremental;
@@ -16,6 +18,7 @@ pub use foundation::{
     planner_candidate_from_target_relative_path_with_context,
 };
 pub(crate) use incremental::{incremental_candidates, measure_incremental};
+pub(crate) use recent_write::target_has_recent_write;
 pub use snapshot::{snapshot_path, snapshot_path_parallel, snapshot_target_relative_path};
 pub(crate) use stale_deps::append_stale_deps_candidates;
 pub(crate) use stale_incremental::append_stale_incremental_candidates;

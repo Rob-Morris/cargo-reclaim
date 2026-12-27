@@ -316,7 +316,28 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                 &target_context,
                 &inventory_options,
             ) {
-                Ok(cache_candidates) => candidates.extend(cache_candidates),
+                Ok(mut target_candidates) => {
+                    // Apply refuses these classes while anything in the target
+                    // has a recent write, so planning asks the same question.
+                    // A walk that fails, as when a build removes a file under
+                    // it, is itself a sign of activity.
+                    if let Some(window) = planner_options.recent_write_keep_window
+                        && !planner_options.interrupt_active_build
+                        && !target_candidates.is_empty()
+                        && crate::inventory::target_has_recent_write(
+                            &target_candidate.path,
+                            &inventory_options.skipped_paths,
+                            now,
+                            window,
+                        )
+                        .unwrap_or(true)
+                    {
+                        for candidate in &mut target_candidates {
+                            candidate.target_newest_modified = Some(now);
+                        }
+                    }
+                    candidates.extend(target_candidates);
+                }
                 Err(error) => {
                     if !push_vanished_inventory_skip(&error, &mut skipped_paths)? {
                         return Err(error);

@@ -5,6 +5,7 @@ const DEFAULT_PROTECTED_OUTPUTS: &[ArtifactClass] = &[
     ArtifactClass::Docs,
     ArtifactClass::Package,
     ArtifactClass::Timings,
+    ArtifactClass::BuildUnits,
     // Tests and tools own what is in `tmp`. Cargo creates `target/tmp` only when
     // it compiles a test, so a test that is already built fails without it.
     ArtifactClass::Tmp,

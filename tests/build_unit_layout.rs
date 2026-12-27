@@ -131,6 +131,11 @@ fn no_deleting_policy_plans_compiled_units_for_deletion() -> Result<(), Box<dyn 
             "{policy:?}"
         );
         assert_eq!(units.action, PlanAction::Preserve, "{policy:?}");
+        // The policy table agrees with the planner, for callers that ask it.
+        assert!(
+            policy.is_protected_output(ArtifactClass::BuildUnits),
+            "{policy:?}"
+        );
         assert!(
             plan.entries
                 .iter()

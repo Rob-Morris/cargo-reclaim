@@ -17,6 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::persistence::is_plan_temp_file;
+
 /// Plan files kept per instance when the config does not say otherwise.
 pub const DEFAULT_KEEP_PLANS: usize = 32;
 /// Age past which a plan file is pruned even if the count budget allows it.
@@ -337,12 +339,6 @@ fn remove_abandoned_plan_writes(
         }
     }
     Ok(tally)
-}
-
-fn is_plan_temp_file(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with('.') && name.ends_with(".json.tmp"))
 }
 
 fn is_json_file(path: &Path) -> bool {

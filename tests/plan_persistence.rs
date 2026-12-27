@@ -507,6 +507,31 @@ fn audit_plans_keep_active_skips_without_a_known_target() -> Result<(), Box<dyn 
     Ok(())
 }
 
+// The plan path is a directory, so the final rename fails after the temporary
+// file was written in full.
+#[test]
+fn a_failed_save_leaves_no_temporary_file_behind() -> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("plan_failed_save")?;
+    let document = persist_plan(
+        &sample_plan(temp.path.join("target"), UNIX_EPOCH)?,
+        save_options(
+            UNIX_EPOCH + Duration::from_secs(1_000),
+            UNIX_EPOCH + Duration::from_secs(4_600),
+        ),
+    )?;
+    let plans = temp.path.join("plans");
+    let path = plans.join("plan.json");
+    fs::create_dir_all(path.join("occupied"))?;
+
+    assert!(save_plan_to_path(&path, &document).is_err());
+
+    let left_behind = fs::read_dir(&plans)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(left_behind, ["plan.json"]);
+    Ok(())
+}
+
 fn save_options(created_at: SystemTime, expires_at: SystemTime) -> SavePlanOptions {
     SavePlanOptions {
         created_at,

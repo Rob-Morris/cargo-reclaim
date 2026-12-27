@@ -1,6 +1,7 @@
 use std::fs::{self, Metadata};
 use std::path::{Component, Path, PathBuf};
 
+use crate::link_tally::LinkTally;
 use crate::persistence::{
     PersistedPathSnapshot, PersistedPlanEntry, PersistedTimestamp, fingerprint_cache_metadata,
     fingerprint_path,
@@ -289,20 +290,23 @@ fn remove_path(path: &Path) -> Result<(), String> {
     Err("delete_failed: path kind is not removable".to_string())
 }
 
+/// The bytes removing `path` releases. A file that keeps a link elsewhere is
+/// not released, so it does not count.
 fn measure_removable_bytes(path: &Path) -> Result<u64, String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("failed to read path metadata before deletion: {error}"))?;
-
-    measure_removable_metadata_bytes(path, &metadata)
+    let mut links = LinkTally::default();
+    let counted = measure_removable_metadata_bytes(path, &metadata, &mut links)?;
+    Ok(counted.saturating_sub(links.surviving_bytes()))
 }
 
-fn measure_removable_metadata_bytes(path: &Path, metadata: &Metadata) -> Result<u64, String> {
+fn measure_removable_metadata_bytes(
+    path: &Path,
+    metadata: &Metadata,
+    links: &mut LinkTally,
+) -> Result<u64, String> {
     if metadata.is_file() {
-        return Ok(metadata.len());
-    }
-
-    if metadata.file_type().is_symlink() {
-        return Ok(metadata.len());
+        return Ok(links.count(metadata));
     }
 
     if metadata.is_dir() {
@@ -317,7 +321,11 @@ fn measure_removable_metadata_bytes(path: &Path, metadata: &Metadata) -> Result<
             let metadata = fs::symlink_metadata(&child_path).map_err(|error| {
                 format!("failed to read child metadata before deletion: {error}")
             })?;
-            total = total.saturating_add(measure_removable_metadata_bytes(&child_path, &metadata)?);
+            total = total.saturating_add(measure_removable_metadata_bytes(
+                &child_path,
+                &metadata,
+                links,
+            )?);
         }
         return Ok(total);
     }

@@ -10,6 +10,7 @@ pub mod executor;
 mod hash;
 pub mod integration;
 pub mod inventory;
+mod link_tally;
 pub mod model;
 mod path_safety;
 pub mod persistence;

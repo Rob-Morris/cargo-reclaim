@@ -133,6 +133,18 @@ candidates it covers, so no file is planned twice.
 - Tools that invoke rustc without Cargo do not take the lock. Their new sets are
   never in a plan, and the fingerprint rejects a group that changed.
 
+## Sizes
+
+rustc hard-links each object between the incremental cache and the output
+directory. Sizes count a file once per measurement, so a target's size is the
+disk it uses; summing file lengths roughly doubled it. A directory candidate
+and every `deleted_bytes` figure exclude files that keep a link outside the
+deleted paths, because deleting does not release them. Two candidates that each
+hold one link of the same file both exclude it, so a plan's total is a lower
+bound and the bytes reported at apply are exact for each deletion in turn. A
+single-file entry still records the file's length, which apply compares to
+detect a changed file. Non-Unix platforms count every directory entry.
+
 ## Pressure retention
 
 An hourly trigger can select a shorter recent-write window from explicit
@@ -153,4 +165,5 @@ stale-plan changes, lock-file and ancestor symlink substitution, profile/target
 isolation, read-only validation, duplicate-descriptor lock release, normalized
 descendant skips, conservative output preservation, retention-tier selection,
 both layouts, the dropped-unit mtime hazard, clock regression with a referenced
-set, and references that straddle a read boundary.
+set, references that straddle a read boundary, hard-link counting for target
+sizes, candidates and deleted bytes.

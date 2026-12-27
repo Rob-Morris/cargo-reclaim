@@ -120,6 +120,8 @@ Each trigger fires on its own cadence. Use as many triggers as needed.
 
 Unknown trigger keys fail at load time. The loader does not ignore them.
 
+Sizes count a hard-linked file once, so `max_target_size` compares against the disk space a target uses.
+
 ## `[[background.retention]]`
 
 Each tier shortens `[planner].recent_write_keep_window` while free disk space is below its threshold.

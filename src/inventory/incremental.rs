@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use crate::classifier::classify_target_relative_path;
 use crate::error::{ReclaimError, ReclaimResult};
+use crate::link_tally::LinkTally;
 use crate::model::{ArtifactClass, PathKind, PathSnapshot, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 
@@ -86,7 +87,18 @@ fn collect_profiles(
     Ok(())
 }
 
+/// The bytes deleting the cache frees and its newest descendant write. Objects
+/// the cache shares with an output directory through hard links survive it.
 pub(crate) fn measure_incremental(path: &Path) -> ReclaimResult<(u64, Option<SystemTime>)> {
+    let mut links = LinkTally::default();
+    let (bytes, newest) = measure_cache_path(path, &mut links)?;
+    Ok((bytes.saturating_sub(links.surviving_bytes()), newest))
+}
+
+fn measure_cache_path(
+    path: &Path,
+    links: &mut LinkTally,
+) -> ReclaimResult<(u64, Option<SystemTime>)> {
     let metadata = fs::symlink_metadata(path).map_err(|error| read_error(path, error))?;
     if metadata.file_type().is_symlink() {
         return Err(ReclaimError::InventorySymlinkNotFollowed {
@@ -94,13 +106,16 @@ pub(crate) fn measure_incremental(path: &Path) -> ReclaimResult<(u64, Option<Sys
         });
     }
     let mut newest = metadata.modified().ok();
+    if metadata.is_file() {
+        return Ok((links.count(&metadata), newest));
+    }
     if !metadata.is_dir() {
         return Ok((metadata.len(), newest));
     }
     let mut total = 0_u64;
     for entry in fs::read_dir(path).map_err(|error| read_error(path, error))? {
         let entry = entry.map_err(|error| read_error(path, error))?;
-        let (bytes, modified) = measure_incremental(&entry.path())?;
+        let (bytes, modified) = measure_cache_path(&entry.path(), links)?;
         total = total.saturating_add(bytes);
         newest = newest.max(modified);
     }

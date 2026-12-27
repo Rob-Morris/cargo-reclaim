@@ -244,6 +244,22 @@ mod tests {
         }
     }
 
+    // The lock would be taken, and files then deleted, in whatever directory
+    // the link names.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_reached_through_a_symlink_is_refused_before_any_lock_is_opened() {
+        let fixture = Fixture::profile("redirected", &[]);
+        let elsewhere = fixture.0.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join(".cargo-lock"), b"").unwrap();
+        fs::remove_dir_all(fixture.path()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, fixture.path()).unwrap();
+
+        assert!(CargoCacheLock::acquire(&fixture.path()).is_err());
+        assert!(!elsewhere.join(".cargo-build-lock").exists());
+    }
+
     // Newer Cargo holds `.cargo-lock` shared for the whole build.
     #[cfg(unix)]
     #[test]

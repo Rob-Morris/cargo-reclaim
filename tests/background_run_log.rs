@@ -257,6 +257,62 @@ fn record_counts_skipped_paths_by_reason_and_lists_only_problem_paths() -> Resul
     Ok(())
 }
 
+// Every reason is named, so a new one must be placed on one side or the other.
+#[test]
+fn only_reasons_that_signal_a_problem_are_listed_as_skipped_projects() -> Result<(), Box<dyn Error>>
+{
+    for (reason, listed) in [
+        (PlanSkipReason::CargoConfigUnsupported, true),
+        (PlanSkipReason::CargoConfigProblem, true),
+        (PlanSkipReason::ReadError, true),
+        (PlanSkipReason::VanishedDuringInventory, true),
+        (PlanSkipReason::DefaultIgnoredDir, false),
+        (PlanSkipReason::ConfiguredIgnoredPath, false),
+        (PlanSkipReason::SymlinkNotFollowed, false),
+        (PlanSkipReason::CrossFilesystem, false),
+        (PlanSkipReason::WeakNameOnlySuppressed, false),
+        (PlanSkipReason::AlreadyVisited, false),
+    ] {
+        let plan = Plan::with_skipped_paths(
+            PlanInput::from_root(".")?,
+            Vec::new(),
+            vec![PlanSkip::new("project/path", reason, None)?],
+        );
+
+        let record =
+            record("run-1", 10, BackgroundRunEventKind::PlanBuilt).with_plan_skipped_paths(&plan);
+
+        assert_eq!(
+            record.skipped_projects.len(),
+            usize::from(listed),
+            "{reason:?}"
+        );
+        assert_eq!(record.skipped_path_counts.get(reason.label()), Some(&1));
+    }
+    Ok(())
+}
+
+// A cache left because a build held the lock explains a run that freed less
+// than planned, so the record names it.
+#[test]
+fn apply_summary_lists_an_entry_skipped_for_a_busy_profile() {
+    let report = ApplyReport {
+        plan_id: PlanId("sha256:abc".to_owned()),
+        dry_run: false,
+        entries: vec![
+            apply_entry("busy/incremental", ApplyEntryStatus::SkipLocked, 10),
+            apply_entry("planned/path", ApplyEntryStatus::WouldDelete, 20),
+        ],
+        totals: ApplyTotals::default(),
+    };
+
+    let summary = BackgroundApplySummary::from_apply_report(&report);
+
+    assert_eq!(summary.notable_entries.len(), 1);
+    assert_eq!(summary.notable_entries[0].path, "busy/incremental");
+    assert_eq!(summary.notable_entries[0].status, "skip_locked");
+}
+
 #[test]
 fn record_without_skipped_paths_omits_the_counts() -> Result<(), Box<dyn Error>> {
     let value = serde_json::to_value(record("run-1", 10, BackgroundRunEventKind::Started))?;

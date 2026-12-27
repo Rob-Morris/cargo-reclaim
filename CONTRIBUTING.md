@@ -55,6 +55,7 @@ Prefer focused files named by responsibility. Keep `mod.rs` files to declaration
 - Put shared integration-test helpers in `tests/common/mod.rs` or another subdirectory module. Do not use `tests/common.rs`. Cargo compiles that file as an empty integration-test crate.
 - Create fixtures under `common::temp_root()`, not `std::env::temp_dir()`. It detaches the test from your own `CARGO_TARGET_DIR`, Cargo home, and saved reports.
 - Use temporary directories for deletion tests. Assert both the planned actions and the surviving protected files.
+- `tests/real_cargo_locks.rs` runs real Cargo builds on Unix, offline, with the toolchain that runs the tests. When you change lock handling, also run it against other Cargo versions: set `CARGO_RECLAIM_TEST_TOOLCHAIN` to a toolchain directory such as `~/.rustup/toolchains/1.97.0-aarch64-apple-darwin`. Cargo 1.95 and Cargo 1.97 or later lock differently.
 - Scheduler tests do not depend on a real system service manager. Mark a test that does as an acceptance or manual test.
 
 ## Quality checks

@@ -250,6 +250,50 @@ fn apply_removes_exactly_the_superseded_set_in_both_layouts() {
     }
 }
 
+// Removing objects updates directory times, which the cache's recent-write check
+// would read as a build. One apply must still reclaim both from an idle target,
+// so a target's cache comes before its object groups.
+#[test]
+fn one_apply_reclaims_an_idle_cache_and_the_superseded_objects_beside_it() {
+    fn age(path: &Path, modified: SystemTime) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                age(&entry.unwrap().path(), modified);
+            }
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+    }
+    for layout in [OLD_LAYOUT, UNIT_LAYOUT] {
+        let project = Project::new("idle_cache", layout)
+            .unwrap()
+            .with_one_superseded_set();
+        let cache = project.profile().join("incremental");
+        fs::create_dir_all(cache.join("session")).unwrap();
+        let idle_since = SystemTime::now() - Duration::from_secs(72 * 3600);
+        for file in [".rustc_info.json", "debug/.cargo-lock"] {
+            fs::File::open(project.target().join(file))
+                .unwrap()
+                .set_modified(idle_since)
+                .unwrap();
+        }
+        age(&project.target(), idle_since);
+
+        let report =
+            execute_persisted_plan_apply(&project.saved_plan(), SystemTime::now()).unwrap();
+
+        let deleted = report
+            .entries
+            .iter()
+            .filter(|entry| entry.status == ApplyEntryStatus::Deleted)
+            .map(|entry| PathBuf::from(&entry.path))
+            .collect::<Vec<_>>();
+        assert_eq!(deleted, [cache, project.objects.clone()], "{layout}");
+    }
+}
+
 #[test]
 fn apply_keeps_a_current_set_that_dropped_its_newest_unit() {
     let project = Project::new("hazard", UNIT_LAYOUT).unwrap();
@@ -459,4 +503,65 @@ fn a_configured_skip_inside_the_directory_protects_the_group() {
     )
     .unwrap();
     assert!(superseded_entries(&plan).is_empty());
+}
+
+#[test]
+fn a_configured_skip_at_or_above_the_directory_protects_the_group() {
+    let project = Project::new("skip_above", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    for skipped in [project.objects.clone(), project.profile(), project.target()] {
+        let scanner = ScannerOptions {
+            skipped_paths: vec![skipped.clone()],
+            ..ScannerOptions::default()
+        };
+        let plan = build_plan_from_roots_with_active_observation(
+            [&project.root],
+            PolicyKind::Conservative,
+            &scanner,
+            &InventoryOptions::default(),
+            &PlannerOptions::default(),
+            &ActiveObservation::not_attempted(),
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert!(
+            superseded_entries(&plan).is_empty(),
+            "skip {}",
+            skipped.display()
+        );
+    }
+}
+
+// The object directory is read-only, so no object can be removed. The entry
+// must not be reported as deleted, and must say how far it got.
+#[test]
+fn a_deletion_that_fails_is_reported_as_failed_with_its_progress() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new("delete_failed", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let document = project.saved_plan();
+    let before = remaining_objects(&project.objects);
+    let set_mode =
+        |mode| fs::set_permissions(&project.objects, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o555);
+    if fs::File::create(project.objects.join("probe")).is_ok() {
+        // Running as root: permissions do not stop the deletion.
+        return;
+    }
+
+    let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+    set_mode(0o755);
+
+    let entry = &report.entries[0];
+    assert_eq!(entry.status, ApplyEntryStatus::DeleteFailed, "{entry:?}");
+    assert!(
+        entry.reason.contains("removed 0 of 2 superseded objects"),
+        "{entry:?}"
+    );
+    assert_eq!(entry.deleted_bytes, None);
+    assert_eq!(report.totals.failed_count, 1);
+    assert_eq!(report.totals.applied_count, 0);
+    assert_eq!(remaining_objects(&project.objects), before);
 }

@@ -156,3 +156,40 @@ fn deleting_one_link_of_a_file_reports_no_bytes_freed() -> Result<(), Box<dyn Er
     assert_eq!(fs::read(temp.0.join("kept-elsewhere"))?.len(), 100);
     Ok(())
 }
+
+// The general directory measurement, used for every class but the caches.
+#[test]
+fn a_directory_candidate_leaves_out_a_file_linked_from_outside_it() -> Result<(), Box<dyn Error>> {
+    let temp = Temp::new("directory_candidate")?;
+    let target = temp.0.join("target");
+    let fingerprints = target.join("debug/.fingerprint");
+    fs::create_dir_all(fingerprints.join("app-1abc"))?;
+    fs::write(target.join(".rustc_info.json"), "{}")?;
+    fs::write(fingerprints.join("app-1abc/invoked.timestamp"), b"stamped")?;
+    fs::write(fingerprints.join("app-1abc/shared"), vec![b'x'; 100])?;
+    fs::hard_link(
+        fingerprints.join("app-1abc/shared"),
+        temp.0.join("kept-elsewhere"),
+    )?;
+
+    let plan = build_plan_from_roots_with_options(
+        [&target],
+        PolicyKind::Balanced,
+        &ScannerOptions::default(),
+        &InventoryOptions {
+            deep_directory_measurement: true,
+            ..InventoryOptions::default()
+        },
+        &PlannerOptions::default(),
+        SystemTime::now(),
+    )?;
+
+    let entry = plan
+        .entries
+        .iter()
+        .find(|entry| entry.snapshot.path == fingerprints)
+        .expect("fingerprint directory is planned");
+    assert_eq!(entry.action, PlanAction::Delete);
+    assert_eq!(entry.snapshot.size_bytes, 7);
+    Ok(())
+}

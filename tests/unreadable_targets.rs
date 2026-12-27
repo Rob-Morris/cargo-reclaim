@@ -244,6 +244,28 @@ fn a_directory_that_vanishes_before_saving_is_saved_but_never_deleted() -> Resul
 }
 
 // The same holds for an entry that is a single file.
+// Only a path that is gone is saved without a fingerprint. Any other failure
+// to read what the plan would delete still stops the save.
+#[test]
+fn a_cache_that_cannot_be_read_when_saving_still_fails_the_save() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new("unreadable_at_save")?;
+    let project = temp.project("app")?;
+    let session = project.join("target/debug/incremental/session");
+    let plan = plan(&[&project], PolicyKind::Conservative)?;
+    fs::set_permissions(&session, fs::Permissions::from_mode(0o000))?;
+    if fs::read_dir(&session).is_ok() {
+        // Running as root: permissions do not make the directory unreadable.
+        return Ok(());
+    }
+
+    let saved = save(&plan, PolicyKind::Conservative);
+    fs::set_permissions(&session, fs::Permissions::from_mode(0o755))?;
+
+    assert!(saved.is_err());
+    Ok(())
+}
+
 #[test]
 fn a_file_that_vanishes_before_saving_is_saved_but_never_deleted() -> Result<(), Box<dyn Error>> {
     let temp = Temp::new("vanished_file")?;

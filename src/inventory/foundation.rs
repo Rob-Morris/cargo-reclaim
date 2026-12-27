@@ -131,3 +131,26 @@ pub(super) fn lexically_normalize(path: &Path) -> PathBuf {
 
     normalized
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skip_at_above_or_inside_a_directory_overlaps_it() {
+        let overlaps = |skip: &str| {
+            let options = InventoryOptions {
+                skipped_paths: vec![PathBuf::from(skip)],
+                ..InventoryOptions::default()
+            };
+            overlaps_configured_skip(Path::new("/p/target/debug/deps"), &options)
+        };
+
+        assert!(overlaps("/p/target/debug/deps"));
+        assert!(overlaps("/p/target"));
+        assert!(overlaps("/p/target/debug/deps/app.o"));
+        assert!(overlaps("/p/target/./debug/other/../deps"));
+        assert!(!overlaps("/p/target/debug/deps-other"));
+        assert!(!overlaps("/p/target/debug/incremental"));
+    }
+}

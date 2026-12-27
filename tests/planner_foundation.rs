@@ -406,6 +406,34 @@ fn keep_size_preserves_small_delete_candidate() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// Superseded objects skip the activity checks, not the user's size floor.
+#[test]
+fn keep_size_preserves_a_small_superseded_object_group() -> Result<(), Box<dyn Error>> {
+    for (keep_size_bytes, action) in [
+        (Some(100), PlanAction::Preserve),
+        (Some(99), PlanAction::Delete),
+        (None, PlanAction::Delete),
+    ] {
+        let entry = plan_candidate_with_options(
+            candidate(
+                "target/debug/deps",
+                100,
+                ArtifactClass::SupersededObjects,
+                TargetEvidence::strong_marker("CACHEDIR.TAG")?,
+            )?,
+            PolicyKind::Conservative,
+            &PlannerOptions {
+                keep_size_bytes,
+                ..PlannerOptions::default()
+            },
+            UNIX_EPOCH + Duration::from_secs(100),
+        )?;
+
+        assert_eq!(entry.action, action, "{keep_size_bytes:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn recent_write_keep_window_takes_precedence_over_keep_size() -> Result<(), Box<dyn Error>> {
     let entry = plan_candidate_with_options(

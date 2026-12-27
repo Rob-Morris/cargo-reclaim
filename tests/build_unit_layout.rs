@@ -233,3 +233,53 @@ fn superseded_objects_inside_a_preserved_unit_are_still_planned() -> Result<(), 
     assert_eq!(group.action, PlanAction::Delete);
     Ok(())
 }
+
+// A directory that cannot be listed cannot be shown to hold only build-script
+// output, so it is treated as holding compiled units.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_package_directory_is_never_planned_or_applied_as_build_scripts()
+-> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new("unreadable_package")?;
+    let package = project.package_dir();
+    let lock = |mode| fs::set_permissions(&package, fs::Permissions::from_mode(mode));
+    lock(0o000)?;
+    if fs::read_dir(&package).is_ok() {
+        // Running as root: permissions do not make the directory unreadable.
+        return Ok(());
+    }
+
+    let plan = build_plan_from_roots_with_options(
+        [&project.0],
+        PolicyKind::Aggressive,
+        &ScannerOptions::default(),
+        &InventoryOptions::default(),
+        &PlannerOptions::default(),
+        SystemTime::now(),
+    );
+    let report = execute_persisted_plan_apply(
+        &deletion_plan_for(&package, ArtifactClass::BuildScripts),
+        SystemTime::now(),
+    );
+    lock(0o755)?;
+
+    let plan = plan?;
+    assert!(
+        plan.entries
+            .iter()
+            .filter(|entry| entry.snapshot.path.starts_with(&package))
+            .all(|entry| entry.action != PlanAction::Delete),
+        "{:?}",
+        plan.entries
+    );
+    let report = report?;
+    assert_eq!(
+        report.entries[0].status,
+        ApplyEntryStatus::SkipStalePlan,
+        "{:?}",
+        report.entries[0]
+    );
+    assert!(project.compiled_dependency().exists());
+    Ok(())
+}

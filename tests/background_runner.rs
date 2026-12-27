@@ -292,6 +292,32 @@ fn saved_disruptive_plan_does_not_authorize_bypassing_activity_checks() -> Resul
     Ok(())
 }
 
+// A pressure tier changes the window from run to run, so the record of each
+// run says which one it used.
+#[test]
+fn plan_built_record_carries_the_keep_window_the_run_used() -> Result<(), Box<dyn Error>> {
+    for window in [None, Some(Duration::from_secs(45 * 60))] {
+        let temp = TestTemp::new("background_runner_window")?;
+        write_project_target_file(&temp.path.join("project/target/debug/incremental/cache.bin"))?;
+        let mut request = request(
+            &temp,
+            "run-window",
+            triggered(WatcherDecisionState::TriggeredPlanOnly),
+        )?;
+        request.planner_options.recent_write_keep_window = window;
+
+        run_background_cleanup_cycle(request, &NoopActiveProvider)?;
+
+        let records = read_background_run_log(temp.path.join("runs.jsonl"))?;
+        let plan = records[2].plan.as_ref().expect("plan summary");
+        assert_eq!(
+            plan.recent_write_keep_window_seconds,
+            window.map(|window| window.as_secs())
+        );
+    }
+    Ok(())
+}
+
 fn request(
     temp: &TestTemp,
     run_id: &str,

@@ -569,16 +569,46 @@ mod unix_tests {
         assert_eq!(fixture.superseded().file_names, [object("sess001")]);
     }
 
+    // The name is cut by the 1 MiB read boundary at every possible offset,
+    // including with only its last byte in the second read.
     #[test]
     fn a_reference_that_straddles_a_read_boundary_is_found() {
         let fixture = Fixture::new("straddle");
         fixture.compile(UNIT_A, "sess001", 10, 100);
         fixture.compile(UNIT_A, "sess002", 10, 200);
         let name = file_name(&fixture.object(UNIT_A, "sess001"));
-        let reference_start = (1 << 20) - name.len() + 4;
-        let mut archive = vec![b' '; reference_start];
-        archive.extend_from_slice(name.as_bytes());
-        fs::write(fixture.0.join(format!("lib{STEM}.rlib")), archive).unwrap();
+        for bytes_after_boundary in 1..=".sess001.rcgu.o".len() {
+            let reference_start = (1 << 20) - name.len() + bytes_after_boundary;
+            let mut archive = vec![b' '; reference_start];
+            archive.extend_from_slice(name.as_bytes());
+            fs::write(fixture.0.join(format!("lib{STEM}.rlib")), archive).unwrap();
+
+            assert!(
+                fixture.superseded().file_names.is_empty(),
+                "{bytes_after_boundary} bytes after the boundary"
+            );
+        }
+    }
+
+    // `sess001` is neither newest nor named, but every object in it is a link
+    // to an object of `sess002`, which the binary names. Its age relative to
+    // `sess002` is unknown and keeping it costs nothing.
+    #[test]
+    fn a_set_that_only_links_to_a_named_set_is_kept() {
+        let fixture = Fixture::new("links_to_named");
+        fixture.compile(UNIT_A, "sess001", 10, 100);
+        fixture.reuse(UNIT_A, "sess001", "sess002");
+        fixture.compile(UNIT_A, "sess003", 10, 300);
+        let named = format!(
+            "\0OSO /target/debug/deps/{}\0",
+            file_name(&fixture.object(UNIT_A, "sess002"))
+        );
+        assert_eq!(
+            fixture.superseded().file_names,
+            names(&fixture, &[(UNIT_A, "sess001"), (UNIT_A, "sess002")])
+        );
+
+        fs::write(fixture.0.join(STEM), named).unwrap();
 
         assert!(fixture.superseded().file_names.is_empty());
     }
@@ -639,5 +669,46 @@ mod unix_tests {
         let after = fixture.superseded();
         assert_eq!(after.file_names.len(), 2);
         assert_ne!(before.fingerprint, after.fingerprint);
+    }
+
+    // Apply deletes only when the fingerprint matches the plan, so it must
+    // change when a planned file is rewritten or replaced under the same name.
+    #[test]
+    fn the_fingerprint_changes_with_a_files_time_length_or_identity() {
+        let fixture = Fixture::new("fingerprint_fields");
+        fixture.compile(UNIT_A, "sess001", 10, 100);
+        fixture.compile(UNIT_A, "sess002", 10, 200);
+        let planned = fixture.superseded();
+        let superseded = fixture.object(UNIT_A, "sess001");
+        let still_the_same_file_names = |changed: &SupersededObjects| {
+            assert_eq!(changed.file_names, planned.file_names);
+        };
+
+        fixture.compile(UNIT_A, "sess001", 10, 101);
+        let retimed = fixture.superseded();
+        still_the_same_file_names(&retimed);
+        assert_ne!(retimed.fingerprint, planned.fingerprint, "time");
+
+        fixture.compile(UNIT_A, "sess001", 11, 100);
+        let resized = fixture.superseded();
+        still_the_same_file_names(&resized);
+        assert_ne!(resized.fingerprint, planned.fingerprint, "length");
+
+        // A different file with the planned name, length and time. It is made
+        // while the planned one exists, so it cannot reuse the inode number.
+        fixture.compile(UNIT_A, "sess001", 10, 100);
+        assert_eq!(fixture.superseded().fingerprint, planned.fingerprint);
+        let replacement = fixture.0.join("replacement");
+        fs::copy(&superseded, &replacement).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        fs::rename(&replacement, &superseded).unwrap();
+        let replaced = fixture.superseded();
+        still_the_same_file_names(&replaced);
+        assert_ne!(replaced.fingerprint, planned.fingerprint, "identity");
     }
 }

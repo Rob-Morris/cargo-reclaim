@@ -111,7 +111,7 @@ fn apply_minimum_reclaim_budget(
     let mut selected_delete_indices = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.action == PlanAction::Delete)
+        .filter(|(_, entry)| entry.action == PlanAction::Delete && !is_budget_exempt(entry))
         .map(|(index, entry)| {
             (
                 index,
@@ -128,7 +128,14 @@ fn apply_minimum_reclaim_budget(
             .then_with(|| left.3.cmp(&right.3))
     });
 
-    let mut selected_bytes = 0u64;
+    // Exempt deletions count towards the budget, so costlier classes are only
+    // taken for what remains of it.
+    let mut selected_bytes = entries
+        .iter()
+        .filter(|entry| entry.action == PlanAction::Delete && is_budget_exempt(entry))
+        .fold(0u64, |bytes, entry| {
+            bytes.saturating_add(entry.snapshot.size_bytes)
+        });
     let mut keep_deleting = vec![false; entries.len()];
     for (index, _, _, _) in selected_delete_indices {
         if selected_bytes >= minimum_reclaim_bytes {
@@ -139,7 +146,7 @@ fn apply_minimum_reclaim_budget(
     }
 
     for (index, entry) in entries.iter_mut().enumerate() {
-        if entry.action == PlanAction::Delete && !keep_deleting[index] {
+        if entry.action == PlanAction::Delete && !keep_deleting[index] && !is_budget_exempt(entry) {
             *entry = PlanEntry::preserved(
                 entry.snapshot.clone(),
                 entry.artifact_class,
@@ -152,10 +159,15 @@ fn apply_minimum_reclaim_budget(
     Ok(entries)
 }
 
+/// A budget limits rebuild cost. Superseded objects are never read again, so
+/// deleting them costs no rebuild and a budget never holds any of them back.
+fn is_budget_exempt(entry: &PlanEntry) -> bool {
+    entry.artifact_class == crate::model::ArtifactClass::SupersededObjects
+}
+
 fn budget_priority(entry: &PlanEntry) -> u8 {
     match entry.artifact_class {
-        // Removing these costs no rebuild at all, so a budget takes them first.
-        crate::model::ArtifactClass::Tmp | crate::model::ArtifactClass::SupersededObjects => 0,
+        crate::model::ArtifactClass::Tmp => 0,
         crate::model::ArtifactClass::Incremental => 1,
         crate::model::ArtifactClass::FingerprintGroupIntermediate => 2,
         crate::model::ArtifactClass::DepInfo | crate::model::ArtifactClass::ObjectMetadata => 3,

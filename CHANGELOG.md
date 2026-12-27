@@ -18,6 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). cargo-r
 
 ### Changed
 
+- A reclaim budget (`target_size_goal`, `target_free_disk`) no longer limits `superseded_objects`. Deleting them costs no rebuild, so every planned group is deleted; their bytes count towards the budget and the other classes are taken only for the remainder. Previously a run slightly short of its free-disk goal deleted only that much of them and preserved the rest.
 - Sizes count each hard-linked file once. rustc links every object between the incremental cache and the output directory, so target sizes in `list`, in `max_target_size` triggers and in run logs were roughly double the disk actually used. Directory candidates and `deleted_bytes` now report what deletion releases: a file that keeps a link elsewhere is not counted. A single-file entry still records the file's length, which apply uses to detect a changed file. Non-Unix platforms count every directory entry, as before.
 - Conservative filesystem planning measures aggregate incremental caches and superseded object sets without dependency/fingerprint inventory or installed-toolchain hash resolution. Executables, test binaries and other compiled outputs remain outside this automatic cleanup path.
 - Symlink-ancestor rejection accepts the macOS system aliases `/var` and `/tmp` while they resolve to `/private`, in one rule shared by saved-plan revalidation and Cargo lock acquisition.

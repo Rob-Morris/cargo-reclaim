@@ -2,9 +2,10 @@ use std::error::Error;
 use std::time::{Duration, UNIX_EPOCH};
 
 use cargo_reclaim::{
-    ArtifactClass, PathKind, PathSnapshot, PlanAction, PlanInput, PlannerCandidate, PlannerOptions,
-    PolicyKind, TargetEvidence, WholeTargetMode, build_plan, build_plan_with_options,
-    plan_candidate, plan_candidate_with_active_observation, plan_candidate_with_options,
+    ArtifactClass, PathKind, PathSnapshot, Plan, PlanAction, PlanInput, PlannerCandidate,
+    PlannerOptions, PolicyKind, TargetEvidence, WholeTargetMode, build_plan,
+    build_plan_with_options, plan_candidate, plan_candidate_with_active_observation,
+    plan_candidate_with_options,
 };
 
 fn candidate(
@@ -501,6 +502,120 @@ fn minimum_reclaim_budget_preserves_lower_priority_delete_candidates_after_goal(
     assert_eq!(actions[2].1, &PlanAction::Delete);
     assert_eq!(plan.totals.delete_candidate_count, 2);
     Ok(())
+}
+
+#[test]
+fn minimum_reclaim_budget_never_preserves_superseded_objects() -> Result<(), Box<dyn Error>> {
+    let plan = budgeted_plan(
+        60,
+        [
+            superseded_objects("target/debug/deps", 100)?,
+            superseded_objects("target/release/deps", 50)?,
+            superseded_objects("target/debug/examples", 30)?,
+        ],
+    )?;
+
+    assert_eq!(
+        actions(&plan),
+        [PlanAction::Delete, PlanAction::Delete, PlanAction::Delete]
+    );
+    Ok(())
+}
+
+#[test]
+fn minimum_reclaim_budget_met_by_superseded_objects_preserves_costlier_classes()
+-> Result<(), Box<dyn Error>> {
+    let plan = budgeted_plan(
+        60,
+        [
+            incremental("target/debug/incremental", 100)?,
+            candidate(
+                "target/tmp",
+                100,
+                ArtifactClass::Tmp,
+                TargetEvidence::strong_marker("tmp marker")?,
+            )?,
+            superseded_objects("target/debug/deps", 40)?,
+            superseded_objects("target/release/deps", 30)?,
+        ],
+    )?;
+
+    assert_eq!(
+        actions(&plan),
+        [
+            PlanAction::Preserve,
+            PlanAction::Preserve,
+            PlanAction::Delete,
+            PlanAction::Delete
+        ]
+    );
+    assert!(plan.entries[0].policy_reason.contains("cleanup goal"));
+    Ok(())
+}
+
+#[test]
+fn minimum_reclaim_budget_takes_costlier_classes_for_the_remainder_after_superseded_objects()
+-> Result<(), Box<dyn Error>> {
+    let plan = budgeted_plan(
+        80,
+        [
+            candidate(
+                "target/debug/fingerprint-group",
+                70,
+                ArtifactClass::FingerprintGroupIntermediate,
+                TargetEvidence::strong_marker("fingerprint metadata")?,
+            )?,
+            incremental("target/debug/incremental", 50)?,
+            superseded_objects("target/debug/deps", 40)?,
+        ],
+    )?;
+
+    assert_eq!(
+        actions(&plan),
+        [PlanAction::Preserve, PlanAction::Delete, PlanAction::Delete]
+    );
+    Ok(())
+}
+
+fn budgeted_plan(
+    minimum_reclaim_bytes: u64,
+    candidates: impl IntoIterator<Item = PlannerCandidate>,
+) -> Result<Plan, Box<dyn Error>> {
+    Ok(build_plan_with_options(
+        PlanInput::from_root("target")?,
+        PolicyKind::Balanced,
+        candidates,
+        &PlannerOptions {
+            minimum_reclaim_bytes: Some(minimum_reclaim_bytes),
+            ..PlannerOptions::default()
+        },
+        UNIX_EPOCH + Duration::from_secs(100),
+    )?)
+}
+
+fn superseded_objects(path: &str, size_bytes: u64) -> Result<PlannerCandidate, Box<dyn Error>> {
+    candidate(
+        path,
+        size_bytes,
+        ArtifactClass::SupersededObjects,
+        TargetEvidence::strong_marker("CACHEDIR.TAG")?,
+    )
+}
+
+fn incremental(path: &str, size_bytes: u64) -> Result<PlannerCandidate, Box<dyn Error>> {
+    candidate(
+        path,
+        size_bytes,
+        ArtifactClass::Incremental,
+        TargetEvidence::strong_marker("CACHEDIR.TAG")?,
+    )
+}
+
+fn actions(plan: &Plan) -> Vec<PlanAction> {
+    plan.entries
+        .iter()
+        .map(|entry| entry.action.clone())
+        .collect()
 }
 
 #[test]

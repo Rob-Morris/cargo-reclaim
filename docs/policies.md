@@ -67,6 +67,9 @@ Objects of non-incremental builds, such as registry dependencies, have a differe
 
 A plan has one `superseded_objects` entry per directory. The entry's path is the directory. The directory itself is never deleted.
 
+A reclaim budget (`target_size_goal`, `target_free_disk`) never preserves a `superseded_objects` entry.
+The bytes still count towards the budget, so other classes are deleted only for the remainder.
+
 cargo-reclaim keeps a set when any of these is true:
 
 - The set holds the most recently compiled object of the crate. Sets that tie are all kept.

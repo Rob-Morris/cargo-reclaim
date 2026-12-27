@@ -124,6 +124,16 @@ of the directory.
 In a per-file inventory (`balanced` and broader) the group replaces the file
 candidates it covers, so no file is planned twice.
 
+### Reclaim budgets
+
+A budget stops a plan once it reaches its goal, so that a run forces no more
+rebuilding than the goal needs. Deleting a superseded set forces none, so a
+budget never preserves one: a run short of its free-disk goal by 14 GiB would
+otherwise leave most of the superseded sets in place, hour after hour, and could
+pass over the target that exceeded its size limit. Their bytes count towards the
+budget first, and classes that do cost a rebuild are taken only for the
+remainder. No other class is exempt.
+
 ### Limits
 
 - Unix only. Other platforms expose no stable file identity or link count, so

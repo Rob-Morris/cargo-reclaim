@@ -93,6 +93,8 @@ A `[[background.trigger]]` block combines four parts:
   A trigger with no limiter always cleans. A trigger with a limiter cleans only when the limiter is breached.
   Disk limiters use a free-space check. `max_target_size` scans target sizes.
 - **Policy and budget.** The trigger `policy`, plus `target_size_goal` and `target_free_disk`.
+  A budget stops a run once it has planned enough to reach the goal, which limits what must be rebuilt.
+  It never holds back `superseded_objects`: deleting them costs no rebuild, so a run takes all of them and uses the other classes only for what remains of the goal.
 - **Disruptiveness.** `interrupt_active_build`, `kill_active_builds`, and `whole_target`.
 
 By default, a trigger reclaims nothing from a target with a running build, except `superseded_objects`, which are deleted under Cargo's profile lock.

@@ -5,6 +5,9 @@ const DEFAULT_PROTECTED_OUTPUTS: &[ArtifactClass] = &[
     ArtifactClass::Docs,
     ArtifactClass::Package,
     ArtifactClass::Timings,
+    // Tests and tools own what is in `tmp`. Cargo creates `target/tmp` only when
+    // it compiles a test, so a test that is already built fails without it.
+    ArtifactClass::Tmp,
     ArtifactClass::FinalExecutable,
     ArtifactClass::FinalLibrary,
     ArtifactClass::FinalRlib,
@@ -66,7 +69,6 @@ impl PolicyKind {
             ArtifactClass::Incremental
                 | ArtifactClass::BuildScripts
                 | ArtifactClass::Fingerprint
-                | ArtifactClass::Tmp
                 | ArtifactClass::FingerprintGroupIntermediate
                 | ArtifactClass::StaleDeps
                 | ArtifactClass::StaleIncremental
@@ -80,7 +82,7 @@ impl PolicyKind {
     pub fn is_conservative_removable_class(artifact_class: ArtifactClass) -> bool {
         matches!(
             artifact_class,
-            ArtifactClass::Incremental | ArtifactClass::Tmp | ArtifactClass::SupersededObjects
+            ArtifactClass::Incremental | ArtifactClass::SupersededObjects
         )
     }
 

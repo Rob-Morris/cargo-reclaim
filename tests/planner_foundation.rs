@@ -465,14 +465,14 @@ fn minimum_reclaim_budget_preserves_lower_priority_delete_candidates_after_goal(
                 TargetEvidence::strong_marker("fingerprint metadata")?,
             )?,
             candidate(
-                "target/tmp",
-                10,
-                ArtifactClass::Tmp,
-                TargetEvidence::strong_marker("tmp marker")?,
+                "target/release/incremental",
+                30,
+                ArtifactClass::Incremental,
+                TargetEvidence::strong_marker("CACHEDIR.TAG")?,
             )?,
             candidate(
                 "target/debug/incremental",
-                100,
+                40,
                 ArtifactClass::Incremental,
                 TargetEvidence::strong_marker("CACHEDIR.TAG")?,
             )?,
@@ -530,10 +530,10 @@ fn minimum_reclaim_budget_met_by_superseded_objects_preserves_costlier_classes()
         [
             incremental("target/debug/incremental", 100)?,
             candidate(
-                "target/tmp",
+                "target/debug/fingerprint-group",
                 100,
-                ArtifactClass::Tmp,
-                TargetEvidence::strong_marker("tmp marker")?,
+                ArtifactClass::FingerprintGroupIntermediate,
+                TargetEvidence::strong_marker("fingerprint metadata")?,
             )?,
             superseded_objects("target/debug/deps", 40)?,
             superseded_objects("target/release/deps", 30)?,

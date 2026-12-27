@@ -33,6 +33,7 @@ fn user_facing_outputs_are_protected_by_default() {
         ArtifactClass::Docs,
         ArtifactClass::Package,
         ArtifactClass::Timings,
+        ArtifactClass::Tmp,
         ArtifactClass::FinalExecutable,
         ArtifactClass::FinalLibrary,
         ArtifactClass::FinalRlib,

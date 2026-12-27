@@ -149,13 +149,13 @@ Pass a policy with `--policy <kind>`. The default is `balanced`.
 | Policy         | Default | Automatic deletes                                                                       |
 | -------------- | ------- | --------------------------------------------------------------------------------------- |
 | `observe`      | No      | Nothing. Reports only.                                                                  |
-| `conservative` | No      | `incremental`, `tmp`, and `superseded_objects` artifacts.                               |
+| `conservative` | No      | `incremental` and `superseded_objects` artifacts.                                       |
 | `balanced`     | Yes     | The default removable classes, such as incremental, fingerprint, and deps artifacts.    |
 | `aggressive`   | No      | The same classes as `balanced`. Whole-target deletion needs this policy.                |
 | `sweep`        | No      | The `balanced` classes plus cold final binaries older than `[planner].sweep_older_than`. |
 | `custom`       | No      | The same classes as `balanced`.                                                         |
 
-Protected outputs stay in place under every policy. Examples are docs, packages, timings, unknown files, and compiled outputs in Cargo's unit layout.
+Protected outputs stay in place under every policy. Examples are docs, packages, timings, `tmp` directories, unknown files, and compiled outputs in Cargo's unit layout.
 `sweep` is the only policy that deletes final binaries, and only after their age gate.
 The full class lists are in [Policies](docs/policies.md).
 

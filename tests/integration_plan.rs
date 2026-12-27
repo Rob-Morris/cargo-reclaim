@@ -57,7 +57,7 @@ fn scanned_project_target_builds_policy_plan_from_artifact_boundaries() -> Resul
 
     let sqlx = entry_for(&plan, temp.path().join("target/sqlx-tmp"))?;
     assert_eq!(sqlx.artifact_class, ArtifactClass::Tmp);
-    assert_eq!(sqlx.action, PlanAction::Delete);
+    assert_eq!(sqlx.action, PlanAction::Preserve);
     assert_eq!(sqlx.snapshot.path_kind, PathKind::Directory);
 
     let docs = entry_for(&plan, temp.path().join("target/doc"))?;
@@ -551,6 +551,82 @@ fn skipped_path_inside_target_root_is_pruned_from_plan_entries() -> Result<(), B
     );
     let docs = entry_for(&plan, temp.path().join("target/doc"))?;
     assert_eq!(docs.artifact_class, ArtifactClass::Docs);
+    Ok(())
+}
+
+// Cargo recreates `target/tmp` only when it compiles a test, so deleting it fails
+// a test that is already built. No policy or scan depth may plan it or anything
+// in it, including names the fingerprint-hash match would otherwise pick up.
+#[test]
+fn no_policy_deletes_temporary_directories_or_their_contents() -> Result<(), Box<dyn Error>> {
+    let hash = "0123456789abcdef";
+    for policy in [
+        PolicyKind::Conservative,
+        PolicyKind::Balanced,
+        PolicyKind::Aggressive,
+        PolicyKind::Sweep,
+        PolicyKind::Custom,
+    ] {
+        for deep_target_scan in [false, true] {
+            let temp = TestTemp::new("integration_tmp_protected")?;
+            write_manifest(temp.path())?;
+            let target = temp.path().join("target");
+            let directories = [
+                target.join("tmp"),
+                target.join("sqlx-tmp"),
+                target.join("debug/tmp"),
+                target.join("x86_64-unknown-linux-gnu/release/tmp"),
+            ];
+            for directory in &directories {
+                for file in [
+                    "scratch".to_string(),
+                    format!("sample-{hash}/file"),
+                    format!("native/sample-{hash}/file"),
+                    format!("deps/sample-{hash}.o"),
+                    "incremental/session/cache".to_string(),
+                ] {
+                    let file = directory.join(file);
+                    fs::create_dir_all(file.parent().expect("file parent"))?;
+                    fs::write(file, b"test data")?;
+                }
+            }
+            let fingerprint = target.join(format!("debug/.fingerprint/sample-{hash}"));
+            fs::create_dir_all(&fingerprint)?;
+            fs::write(fingerprint.join("fingerprint.json"), br#"{"rustc":1}"#)?;
+            let matched = target.join(format!("debug/native/sample-{hash}"));
+            fs::create_dir_all(&matched)?;
+            fs::create_dir_all(target.join("debug/incremental/session"))?;
+
+            let plan = build_plan_from_roots(
+                [temp.path()],
+                policy,
+                &ScannerOptions::default(),
+                &InventoryOptions {
+                    deep_target_scan,
+                    ..InventoryOptions::default()
+                },
+            )?;
+
+            // The plan does delete what the policy covers outside `tmp`.
+            let deletable = if policy == PolicyKind::Conservative {
+                target.join("debug/incremental")
+            } else {
+                matched
+            };
+            assert_eq!(entry_for(&plan, deletable)?.action, PlanAction::Delete);
+            for entry in &plan.entries {
+                let path = &entry.snapshot.path;
+                assert!(
+                    entry.action != PlanAction::Delete
+                        || directories
+                            .iter()
+                            .all(|tmp| !path.starts_with(tmp) && !tmp.starts_with(path)),
+                    "{policy:?} deep={deep_target_scan}: {} is planned for deletion",
+                    path.display()
+                );
+            }
+        }
+    }
     Ok(())
 }
 

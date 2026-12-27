@@ -87,6 +87,15 @@ fn decide_candidate(
         );
     }
 
+    if artifact_class == ArtifactClass::Tmp {
+        return PlanEntry::preserved(
+            snapshot,
+            artifact_class,
+            evidence,
+            "tests and tools own temporary directories; only whole-target deletion removes them",
+        );
+    }
+
     if policy.is_protected_output(artifact_class) {
         return PlanEntry::preserved(
             snapshot,

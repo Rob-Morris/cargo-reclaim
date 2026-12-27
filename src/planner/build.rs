@@ -167,7 +167,6 @@ fn is_budget_exempt(entry: &PlanEntry) -> bool {
 
 fn budget_priority(entry: &PlanEntry) -> u8 {
     match entry.artifact_class {
-        crate::model::ArtifactClass::Tmp => 0,
         crate::model::ArtifactClass::Incremental => 1,
         crate::model::ArtifactClass::FingerprintGroupIntermediate => 2,
         crate::model::ArtifactClass::DepInfo | crate::model::ArtifactClass::ObjectMetadata => 3,

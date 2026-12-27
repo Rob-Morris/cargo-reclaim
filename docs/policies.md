@@ -8,7 +8,7 @@ Set it with `--policy <kind>` or the `mode` key in `[policy]`.
 | Policy         | Default | Automatic deletes in a plan                                                                 | Typical use                                              |
 | -------------- | ------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | `observe`      | No      | Nothing. Cleanup-capable entries are preserved for reporting.                               | Inventory, dashboards, CI reporting, first run on a new machine. |
-| `conservative` | No      | `incremental`, `tmp`, and `superseded_objects` artifacts only.                              | Active projects where rebuild impact must stay minimal.  |
+| `conservative` | No      | `incremental` and `superseded_objects` artifacts only.                                      | Active projects where rebuild impact must stay minimal.  |
 | `balanced`     | Yes     | The default removable classes. See below.                                                   | Normal workstation cleanup and scheduled partial trimming. |
 | `aggressive`   | No      | The same classes as `balanced`. Whole-target deletion stays separate.                       | One-off deep cleanup when rebuild cost is acceptable.    |
 | `sweep`        | No      | The `balanced` classes plus cold final binaries. Final binaries need `[planner].sweep_older_than` age (default `24h`). | Disk-pressure recovery. Frees stale binaries and keeps the hot build path. |
@@ -21,7 +21,6 @@ The `balanced`, `aggressive`, and `custom` policies delete these classes:
 - `incremental`
 - `build_scripts`
 - `fingerprint`
-- `tmp`
 - `fingerprint_group_intermediate`
 - `stale_deps`
 - `stale_incremental`
@@ -42,6 +41,7 @@ These outputs stay protected under every policy except whole-target deletion:
 - `docs`
 - `package`
 - `timings`
+- `tmp`
 - `final_executable`
 - `final_library`
 - `final_rlib`
@@ -50,6 +50,12 @@ These outputs stay protected under every policy except whole-target deletion:
 - `unknown`
 
 `sweep` releases the four `final_*` classes once they pass the age gate.
+
+`tmp` is a `tmp` or `sqlx-tmp` directory in the target or a profile. Tests and tools own what is in it.
+Cargo creates `target/tmp` when it compiles an integration test or benchmark, and not when it runs one that is already built.
+If the directory is deleted in between, a test that writes to `CARGO_TARGET_TMPDIR` fails until it is recompiled.
+Neither Cargo nor the operating system empties it, so remove old files there yourself and leave the directory in place.
+This is separate from the system `/tmp`.
 
 `build_units` is a `build/<package>` directory in Cargo's unit layout, where each build unit lives in `build/<package>/<unit hash>/`.
 That directory holds the package's compiled outputs, not only build-script output, so no policy deletes it.

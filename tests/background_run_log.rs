@@ -218,6 +218,78 @@ fn record_can_include_plan_skipped_path_diagnostics() -> Result<(), Box<dyn Erro
 }
 
 #[test]
+fn record_counts_skipped_paths_by_reason_and_lists_only_problem_paths() -> Result<(), Box<dyn Error>>
+{
+    let plan = Plan::with_skipped_paths(
+        PlanInput::from_root(".")?,
+        Vec::new(),
+        vec![
+            PlanSkip::new("project/.git", PlanSkipReason::DefaultIgnoredDir, None)?,
+            PlanSkip::new("other/.git", PlanSkipReason::DefaultIgnoredDir, None)?,
+            PlanSkip::new("project/link", PlanSkipReason::SymlinkNotFollowed, None)?,
+            PlanSkip::new(
+                "project/unreadable",
+                PlanSkipReason::ReadError,
+                Some("permission denied".to_string()),
+            )?,
+        ],
+    );
+    let record =
+        record("run-1", 10, BackgroundRunEventKind::PlanBuilt).with_plan_skipped_paths(&plan);
+    let value = serde_json::to_value(&record)?;
+
+    assert_eq!(
+        value["skipped_path_counts"],
+        serde_json::json!({
+            "default_ignored_dir": 2,
+            "read_error": 1,
+            "symlink_not_followed": 1
+        })
+    );
+    assert_eq!(
+        value["skipped_projects"],
+        serde_json::json!([{
+            "path": "project/unreadable",
+            "reason": "read_error",
+            "message": "permission denied"
+        }])
+    );
+    Ok(())
+}
+
+#[test]
+fn record_without_skipped_paths_omits_the_counts() -> Result<(), Box<dyn Error>> {
+    let value = serde_json::to_value(record("run-1", 10, BackgroundRunEventKind::Started))?;
+
+    assert!(value.get("skipped_path_counts").is_none());
+    Ok(())
+}
+
+#[test]
+fn read_accepts_records_that_list_every_skipped_path_without_counts() -> Result<(), Box<dyn Error>>
+{
+    let temp = TestTemp::new("background_full_skip_list")?;
+    let path = temp.path.join("runs.jsonl");
+    fs::write(
+        &path,
+        r#"{"schema_version":1,"run_id":"run-1","recorded_at":{"unix_seconds":20,"nanoseconds":0},"event":"plan_built","trigger":null,"selected_policy":"conservative","plan":null,"skipped_projects":[{"path":"project/.git","reason":"default_ignored_dir"},{"path":"project/.cargo","reason":"cargo_config_problem","message":"invalid config"}],"apply":null,"recommendations":[],"problems":[]}
+"#,
+    )?;
+
+    let records = read_background_run_log(&path)?;
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].skipped_projects.len(), 2);
+    assert_eq!(records[0].skipped_projects[0].reason, "default_ignored_dir");
+    assert_eq!(
+        records[0].skipped_projects[1].message.as_deref(),
+        Some("invalid config")
+    );
+    assert!(records[0].skipped_path_counts.is_empty());
+    Ok(())
+}
+
+#[test]
 fn append_creates_parent_directory_and_preserves_unrelated_files() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("background_parent")?;
     let unrelated = temp.path.join("keep.txt");

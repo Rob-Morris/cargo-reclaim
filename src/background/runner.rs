@@ -249,7 +249,6 @@ fn run_after_started(
         .with_selected_policy(request.policy)
         .with_trigger(trigger_summary)
         .with_plan(plan_summary)
-        .with_plan_skipped_paths(&plan)
         .with_apply(BackgroundApplySummary::from_apply_report(&report));
         append_record_or_failure(&request, &apply_completed)?;
         apply_report = Some(report);

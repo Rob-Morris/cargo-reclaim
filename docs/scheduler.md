@@ -55,6 +55,11 @@ The service writes these files:
 | `reports/`                            | `<state_dir>/reports`    | Terminal `apply` reports.                     |
 | `runs.jsonl`                          | `<log_dir>`              | One JSON record per run event.                |
 
+A run's `plan_built` record reports the paths its scan skipped.
+`skipped_path_counts` counts every skipped path by reason.
+`skipped_projects` lists a path only when the reason signals a problem: `cargo_config_unsupported`, `cargo_config_problem`, `read_error`, or `vanished_during_inventory`.
+Records written by 0.6.1 and earlier have no counts and list every skipped path.
+
 Only one service runs per state directory. The lock file is `<state_dir>/service.lock`.
 A second instance fails with
 `cargo-reclaim scheduler service is already running; lock exists at <path>`.

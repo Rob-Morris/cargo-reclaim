@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::executor::{ApplyEntryResult, ApplyEntryStatus, ApplyReport, ApplyTotals};
-use crate::model::{Plan, PlanSkip, PlanTotals};
+use crate::model::{Plan, PlanSkip, PlanSkipReason, PlanTotals};
 use crate::persistence::{PersistedTimestamp, PlanId};
 use crate::policy::PolicyKind;
 use crate::watcher::{WatcherDecision, WatcherDecisionState, WatcherTriggerReason};
@@ -99,6 +100,11 @@ pub struct BackgroundRunLogRecord {
     pub trigger: Option<BackgroundTriggerSummary>,
     pub selected_policy: Option<String>,
     pub plan: Option<BackgroundPlanSummary>,
+    /// Every path the plan skipped, counted by reason label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped_path_counts: BTreeMap<String, usize>,
+    /// The skipped paths that signal a problem. Records written before
+    /// `skipped_path_counts` existed list every skipped path here.
     #[serde(default)]
     pub skipped_projects: Vec<BackgroundSkippedProject>,
     pub apply: Option<BackgroundApplySummary>,
@@ -122,6 +128,7 @@ impl BackgroundRunLogRecord {
             trigger: None,
             selected_policy: None,
             plan: None,
+            skipped_path_counts: BTreeMap::new(),
             skipped_projects: Vec::new(),
             apply: None,
             recommendations: Vec::new(),
@@ -144,10 +151,20 @@ impl BackgroundRunLogRecord {
         self
     }
 
+    /// Counts every skipped path by reason and lists only the ones that signal
+    /// a problem. A scan skips hundreds of ignored directories and symlinks,
+    /// and listing each would make that list nearly all of the record.
     pub fn with_plan_skipped_paths(mut self, plan: &Plan) -> Self {
+        for skip in &plan.skipped_paths {
+            *self
+                .skipped_path_counts
+                .entry(skip.reason.label().to_owned())
+                .or_default() += 1;
+        }
         self.skipped_projects.extend(
             plan.skipped_paths
                 .iter()
+                .filter(|skip| signals_problem(skip.reason))
                 .map(BackgroundSkippedProject::from_skip),
         );
         self
@@ -310,6 +327,21 @@ impl BackgroundSkippedProject {
             reason: skip.reason.label().to_owned(),
             message: skip.message.clone(),
         }
+    }
+}
+
+fn signals_problem(reason: PlanSkipReason) -> bool {
+    match reason {
+        PlanSkipReason::CargoConfigUnsupported
+        | PlanSkipReason::CargoConfigProblem
+        | PlanSkipReason::ReadError
+        | PlanSkipReason::VanishedDuringInventory => true,
+        PlanSkipReason::DefaultIgnoredDir
+        | PlanSkipReason::ConfiguredIgnoredPath
+        | PlanSkipReason::SymlinkNotFollowed
+        | PlanSkipReason::CrossFilesystem
+        | PlanSkipReason::WeakNameOnlySuppressed
+        | PlanSkipReason::AlreadyVisited => false,
     }
 }
 

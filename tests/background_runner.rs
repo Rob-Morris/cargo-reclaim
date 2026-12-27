@@ -81,13 +81,11 @@ fn triggered_plan_only_builds_and_logs_plan_without_apply() -> Result<(), Box<dy
             .and_then(|plan| plan.plan_id.as_deref()),
         report.plan_id.as_ref().map(|plan_id| plan_id.as_str())
     );
-    assert_eq!(records[2].skipped_projects.len(), 1);
     assert_eq!(
-        PathBuf::from(&records[2].skipped_projects[0].path),
-        temp.path.join("project/.git")
+        records[2].skipped_path_counts.get("default_ignored_dir"),
+        Some(&1)
     );
-    assert_eq!(records[2].skipped_projects[0].reason, "default_ignored_dir");
-    assert_eq!(records[2].skipped_projects[0].message, None);
+    assert!(records[2].skipped_projects.is_empty());
     assert!(records[2].apply.is_none());
     Ok(())
 }
@@ -97,6 +95,7 @@ fn triggered_plan_and_apply_logs_apply_completion() -> Result<(), Box<dyn Error>
     let temp = TestTemp::new("background_runner_apply")?;
     let target_entry = temp.path.join("project/target/debug/incremental/cache.bin");
     write_project_target_file(&target_entry)?;
+    fs::create_dir_all(temp.path.join("project/.git"))?;
     let request = request(
         &temp,
         "run-apply",
@@ -124,6 +123,9 @@ fn triggered_plan_and_apply_logs_apply_completion() -> Result<(), Box<dyn Error>
         .ok_or_else(|| std::io::Error::other("missing apply summary"))?;
     assert_eq!(apply.totals.applied_count, 1);
     assert_eq!(apply.totals.failed_count, 0);
+    assert!(!records[2].skipped_path_counts.is_empty());
+    assert!(records[3].skipped_path_counts.is_empty());
+    assert!(records[3].skipped_projects.is_empty());
     Ok(())
 }
 

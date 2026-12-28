@@ -9,9 +9,9 @@ use cargo_reclaim::{
     DiskFreeSpace, InventoryOptions, PlannerOptions, PolicyKind, ScannerOptions, SchedulerMode,
     WatcherDecision, WatcherDecisionInput, WatcherDecisionState, WatcherMode,
     WatcherObservedTarget, WatcherThresholds, disk_free_space, load_config_from_path,
-    platform_active_observation_provider, run_background_cleanup_cycle, scan_roots, snapshot_path,
+    observe_target_sizes, platform_active_observation_provider, run_background_cleanup_cycle,
 };
-use cargo_reclaim::{ScanItem, TargetCandidateKind, WholeTargetConfig, WholeTargetMode};
+use cargo_reclaim::{WholeTargetConfig, WholeTargetMode};
 
 use super::super::{
     CliError, OutputFormat, inline_config_path, next_path, next_value, parse_policy,
@@ -131,7 +131,11 @@ pub(super) fn run_scheduler_cycle(
     let planner_options = planner_options_from_config(&config);
     let limiter = effective_background_limiter(&config);
     let observed_targets = if limiter.needs_target_scan() {
-        observed_targets_from_roots(&roots, &scanner_options, &inventory_options)?
+        let observed = observe_target_sizes(&roots, &scanner_options, &inventory_options)?;
+        if let Some(problem) = observed.unmeasured_problem() {
+            eprintln!("warning: {problem}");
+        }
+        observed.targets
     } else {
         Vec::new()
     };
@@ -361,32 +365,6 @@ fn run_decision(
         },
         reasons: Vec::new(),
     }
-}
-
-fn observed_targets_from_roots(
-    roots: &[PathBuf],
-    scanner_options: &ScannerOptions,
-    inventory_options: &InventoryOptions,
-) -> Result<Vec<WatcherObservedTarget>, CliError> {
-    let items = scan_roots(roots.iter().cloned(), scanner_options)?;
-    let mut observed_targets = Vec::new();
-
-    for item in items {
-        let ScanItem::TargetCandidate(candidate) = item else {
-            continue;
-        };
-        if candidate.kind != TargetCandidateKind::CargoTargetDir {
-            continue;
-        }
-
-        let snapshot = snapshot_path(&candidate.path, inventory_options)?;
-        observed_targets.push(WatcherObservedTarget {
-            path: candidate.path,
-            size_bytes: snapshot.size_bytes,
-        });
-    }
-
-    Ok(observed_targets)
 }
 
 fn observed_disk_free_space(roots: &[PathBuf]) -> Result<Option<DiskFreeSpace>, CliError> {

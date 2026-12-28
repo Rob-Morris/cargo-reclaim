@@ -145,33 +145,20 @@ pub fn run_background_service_with_runtime(
             let plan_path = paths
                 .plans_dir
                 .join(format!("cargo-reclaim-{stamp}{suffix}.json"));
-            let decision = request_context.decide(schedule.policy, &schedule.limiter)?;
-            // A disruptive `kill_active_builds` trigger stops the builds filling the
-            // disk before it cleans — but only when it would actually clean (the
-            // limiter is breached). After the kill there is no active build left to
-            // protect, so the run can reclaim freely.
-            if schedule.kill_active_builds
-                && decision.state == WatcherDecisionState::TriggeredPlanAndApply
-            {
-                let _ = kill_active_builds_under_roots(
-                    request_context.roots(),
-                    KILL_ACTIVE_BUILD_GRACE,
-                );
-            }
-            let (request, pressure_problem) = request_context.request(
-                schedule.policy,
-                schedule.whole_target_mode,
-                schedule.interrupt_active_build,
-                decision,
+            // A cycle that fails leaves the service running: the failure is
+            // recorded and the schedule waits for its next turn.
+            let cycle = run_schedule_cycle(
+                &request_context,
+                schedule,
+                runner,
                 run_id.clone(),
                 paths.runs_log_path.clone(),
                 plan_path,
                 now,
-            )?;
-
-            match runner.run_cycle(request) {
-                Ok(_) => {
-                    state.last_problem = pressure_problem;
+            );
+            match cycle {
+                Ok(problem) => {
+                    state.last_problem = problem;
                     state.consecutive_failures = 0;
                 }
                 Err(error) => {
@@ -214,6 +201,45 @@ pub fn run_background_service_with_runtime(
             .unwrap_or(DEFAULT_BACKGROUND_CHECK_EVERY);
         sleeper.sleep(sleep_for);
     }
+}
+
+/// Decide whether a due schedule cleans, and run it. Returns the problems that
+/// did not stop the cycle; an error is a cycle that failed.
+fn run_schedule_cycle(
+    context: &BackgroundCycleRequestContext,
+    schedule: &BackgroundSchedule,
+    runner: &mut impl BackgroundServiceCycleRunner,
+    run_id: String,
+    log_path: PathBuf,
+    plan_path: PathBuf,
+    now: SystemTime,
+) -> BackgroundServiceResult<Option<String>> {
+    let (decision, unmeasured_problem) = context.decide(schedule.policy, &schedule.limiter)?;
+    // A disruptive `kill_active_builds` trigger stops the builds filling the
+    // disk before it cleans — but only when it would actually clean (the
+    // limiter is breached). After the kill there is no active build left to
+    // protect, so the run can reclaim freely.
+    if schedule.kill_active_builds && decision.state == WatcherDecisionState::TriggeredPlanAndApply
+    {
+        let _ = kill_active_builds_under_roots(context.roots(), KILL_ACTIVE_BUILD_GRACE);
+    }
+    let (request, pressure_problem) = context.request(
+        schedule.policy,
+        schedule.whole_target_mode,
+        schedule.interrupt_active_build,
+        decision,
+        run_id,
+        log_path,
+        plan_path,
+        now,
+    )?;
+    runner.run_cycle(request)?;
+
+    let problems: Vec<String> = [unmeasured_problem, pressure_problem]
+        .into_iter()
+        .flatten()
+        .collect();
+    Ok((!problems.is_empty()).then(|| problems.join("; ")))
 }
 
 /// One background trigger resolved for the service loop: its firing cadence, the

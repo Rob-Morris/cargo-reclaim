@@ -6,11 +6,11 @@ use crate::disk::disk_free_space;
 use crate::inventory::InventoryOptions;
 use crate::planner::{PlannerOptions, WholeTargetMode};
 use crate::policy::PolicyKind;
-use crate::scanner::{ScanItem, ScannerOptions, TargetCandidateKind, scan_roots};
+use crate::scanner::ScannerOptions;
 use crate::scheduler::{SchedulerError, SchedulerMode};
 use crate::watcher::{
-    WatcherDecision, WatcherDecisionInput, WatcherDecisionState, WatcherMode,
-    WatcherObservedTarget, WatcherThresholds, decide_watcher_thresholds,
+    ObservedTargetSizes, WatcherDecision, WatcherDecisionInput, WatcherDecisionState, WatcherMode,
+    WatcherThresholds, decide_watcher_thresholds, observe_target_sizes,
 };
 
 use super::super::{BackgroundRunRequest, BackgroundRunTrigger};
@@ -188,31 +188,33 @@ impl BackgroundCycleRequestContext {
     }
 
     /// Evaluate a trigger's limiter to decide whether (and how) it will clean.
+    /// The second value is a problem that did not stop the decision and belongs
+    /// in the service state: targets the size limit could not measure.
     pub(crate) fn decide(
         &self,
         policy: PolicyKind,
         limiter: &BackgroundLimiter,
-    ) -> BackgroundServiceResult<WatcherDecision> {
+    ) -> BackgroundServiceResult<(WatcherDecision, Option<String>)> {
         if !self.background_enabled {
-            return Ok(WatcherDecision {
-                state: WatcherDecisionState::Inactive,
-                reasons: Vec::new(),
-            });
+            return Ok((
+                WatcherDecision {
+                    state: WatcherDecisionState::Inactive,
+                    reasons: Vec::new(),
+                },
+                None,
+            ));
         }
 
         // A non-empty limiter gates the run: only clean when a threshold is
         // breached. Disk thresholds use a cheap free-space check; a
         // `max_target_size` limiter additionally scans target sizes.
         if !limiter.is_empty() {
-            let observed_targets = if limiter.needs_target_scan() {
-                observed_targets_from_roots(
-                    &self.roots,
-                    &self.scanner_options,
-                    &self.inventory_options,
-                )?
+            let observed = if limiter.needs_target_scan() {
+                observe_target_sizes(&self.roots, &self.scanner_options, &self.inventory_options)?
             } else {
-                Vec::new()
+                ObservedTargetSizes::default()
             };
+            let unmeasured_problem = observed.unmeasured_problem();
             let disk_free_space = if limiter.disk_free_below_basis_points.is_some()
                 || limiter.min_free_disk_bytes.is_some()
             {
@@ -220,7 +222,7 @@ impl BackgroundCycleRequestContext {
             } else {
                 None
             };
-            return Ok(decide_watcher_thresholds(WatcherDecisionInput {
+            let decision = decide_watcher_thresholds(WatcherDecisionInput {
                 enabled: self.background_enabled,
                 mode: WatcherMode::Threshold,
                 thresholds: WatcherThresholds {
@@ -228,16 +230,17 @@ impl BackgroundCycleRequestContext {
                     disk_free_below_basis_points: limiter.disk_free_below_basis_points,
                     min_free_disk_bytes: limiter.min_free_disk_bytes,
                 },
-                observed_targets,
+                observed_targets: observed.targets,
                 disk_free_basis_points: disk_free_space.and_then(|space| space.free_basis_points()),
                 disk_free_bytes: disk_free_space.map(|space| space.available_bytes),
                 selected_policy: policy,
                 unattended_allowed: self.mode == SchedulerMode::Cleanup && self.allow_apply,
-            }));
+            });
+            return Ok((decision, unmeasured_problem));
         }
 
         // No limiter: a periodic block always cleans when it fires.
-        Ok(WatcherDecision {
+        let decision = WatcherDecision {
             state: if self.mode == SchedulerMode::Cleanup
                 && self.allow_apply
                 && policy != PolicyKind::Observe
@@ -247,7 +250,8 @@ impl BackgroundCycleRequestContext {
                 WatcherDecisionState::TriggeredPlanOnly
             },
             reasons: Vec::new(),
-        })
+        };
+        Ok((decision, None))
     }
 
     fn observed_disk_free_space(
@@ -416,32 +420,4 @@ fn whole_target_mode_from_config(value: WholeTargetConfig) -> WholeTargetMode {
         WholeTargetConfig::Confirm => WholeTargetMode::Confirm,
         WholeTargetConfig::Delete => WholeTargetMode::DeleteConfirmed,
     }
-}
-
-fn observed_targets_from_roots(
-    roots: &[PathBuf],
-    scanner_options: &ScannerOptions,
-    inventory_options: &InventoryOptions,
-) -> BackgroundServiceResult<Vec<WatcherObservedTarget>> {
-    let items = scan_roots(roots.iter().cloned(), scanner_options)
-        .map_err(|error| BackgroundServiceError::Config(error.to_string()))?;
-    let mut observed_targets = Vec::new();
-
-    for item in items {
-        let ScanItem::TargetCandidate(candidate) = item else {
-            continue;
-        };
-        if candidate.kind != TargetCandidateKind::CargoTargetDir {
-            continue;
-        }
-
-        let snapshot = crate::inventory::snapshot_path(&candidate.path, inventory_options)
-            .map_err(|error| BackgroundServiceError::Config(error.to_string()))?;
-        observed_targets.push(WatcherObservedTarget {
-            path: candidate.path,
-            size_bytes: snapshot.size_bytes,
-        });
-    }
-
-    Ok(observed_targets)
 }

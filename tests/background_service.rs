@@ -716,3 +716,116 @@ fn unreadable_free_space_keeps_the_normal_window_and_records_a_problem()
     );
     Ok(())
 }
+
+/// Two cycles of a service with one limited trigger over `root`, planning for
+/// real. Returns the summary, the run log text and the sleeps between cycles.
+fn two_limited_cycles(
+    temp: &TestTemp,
+    root: &Path,
+    limiter: &str,
+) -> Result<
+    (
+        cargo_reclaim::BackgroundServiceRunSummary,
+        String,
+        Vec<Duration>,
+    ),
+    Box<dyn Error>,
+> {
+    let config_path = write_config(
+        temp.path(),
+        &format!(
+            "roots = [{}]\n[[background.trigger]]\nevery = \"1h\"\n{limiter}\n",
+            toml_string(root)
+        ),
+    )?;
+    let config = load_config_from_path(&config_path)?;
+    let log_dir = temp.path().join("logs");
+    let mut sleeper = FakeSleeper::default();
+    let summary = run_background_service_with_runtime(
+        BackgroundServiceOptions {
+            config_path,
+            state_dir: temp.path().join("state"),
+            log_dir: log_dir.clone(),
+            mode: None,
+            max_cycles: Some(2),
+        },
+        &config,
+        &mut FakeClock::new([1_000, 1_100, 4_700]),
+        &mut sleeper,
+        &mut PlatformBackgroundServiceCycleRunner,
+    )?;
+    let log = fs::read_to_string(log_dir.join("runs.jsonl")).unwrap_or_default();
+    Ok((summary, log, sleeper.sleeps))
+}
+
+#[test]
+fn a_target_over_the_size_limit_triggers_the_cycle() -> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("background_service_oversized")?;
+    let project = write_project(temp.path())?;
+
+    let (summary, log, _) = two_limited_cycles(&temp, &project, "max_target_size = \"3 B\"")?;
+
+    assert_eq!(summary.cycles_completed, 2);
+    assert_eq!(summary.state.consecutive_failures, 0);
+    assert_eq!(summary.state.last_problem, None);
+    assert!(log.contains("\"kind\":\"target_size_exceeded\""), "{log}");
+    Ok(())
+}
+
+// The size check measures every target before anything is planned. A target it
+// cannot read is left out and reported; the others are still checked.
+#[test]
+#[cfg(unix)]
+fn a_target_that_cannot_be_measured_is_left_out_of_the_size_check() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TestTemp::new("background_service_unmeasured")?;
+    let root = temp.path().join("root");
+    let readable = write_project(&root.join("readable"))?;
+    let unreadable = write_project(&root.join("unreadable"))?;
+    let locked = unreadable.join("target/debug/incremental");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+
+    let result = two_limited_cycles(&temp, &root, "max_target_size = \"3 B\"");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    let (summary, log, sleeps) = result?;
+
+    assert_eq!(summary.cycles_completed, 2);
+    assert_eq!(sleeps, vec![Duration::from_secs(3600)]);
+    assert!(log.contains("\"kind\":\"target_size_exceeded\""), "{log}");
+    assert!(
+        log.contains(&readable.join("target").display().to_string()),
+        "{log}"
+    );
+    let problem = summary.state.last_problem.expect("the target is reported");
+    assert!(problem.contains("could not be measured"), "{problem}");
+    assert!(
+        problem.contains(&unreadable.join("target").display().to_string()),
+        "{problem}"
+    );
+    Ok(())
+}
+
+// Free space cannot be read for a root that does not exist. A limiter that
+// needs it cannot be judged, so the cycle fails and the service waits for the
+// next one.
+#[test]
+fn unreadable_free_space_fails_a_limited_cycle_without_stopping_the_service()
+-> Result<(), Box<dyn Error>> {
+    let temp = TestTemp::new("background_service_unreadable_free_space")?;
+
+    let (summary, log, sleeps) = two_limited_cycles(
+        &temp,
+        &temp.path().join("missing-root"),
+        "min_free_disk = \"1 GiB\"",
+    )?;
+
+    assert_eq!(summary.cycles_completed, 2);
+    assert_eq!(sleeps, vec![Duration::from_secs(3600)]);
+    assert_eq!(summary.state.consecutive_failures, 2);
+    assert_eq!(summary.state.status, BackgroundServiceStatus::Stopped);
+    let problem = summary.state.last_problem.expect("the failure is reported");
+    assert!(problem.contains("disk"), "{problem}");
+    assert!(!log.contains("plan_built"), "{log}");
+    Ok(())
+}

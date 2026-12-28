@@ -32,6 +32,19 @@ pub fn snapshot_path(
     )
 }
 
+/// The disk a target directory uses, for comparing with a size limit.
+///
+/// A build may be removing files while this walks, so a path that is listed
+/// and gone when it is read counts as nothing. Any other failure is returned:
+/// a size that leaves out what could not be read would understate the target.
+pub(crate) fn measure_target_size(path: &Path, options: &InventoryOptions) -> ReclaimResult<u64> {
+    let mut walk = Walk {
+        tolerate_vanished: true,
+        ..Walk::default()
+    };
+    Ok(measure_path(path, options, &mut walk, true)?.size_bytes)
+}
+
 pub fn snapshot_path_parallel(
     path: impl AsRef<Path>,
     options: &InventoryOptions,
@@ -104,6 +117,7 @@ pub(super) fn snapshot_target_relative_path_from_normalized_child(
 struct Walk {
     directories: HashSet<PathBuf>,
     links: LinkTally,
+    tolerate_vanished: bool,
 }
 
 struct MeasuredPath {
@@ -214,8 +228,11 @@ fn measure_directory(
         if is_configured_skipped(&entry.path(), options) {
             continue;
         }
-        let measured = measure_path_with_symlink_policy(&entry.path(), options, walk, true, false)?;
-        size_bytes = size_bytes.saturating_add(measured.size_bytes);
+        match measure_path_with_symlink_policy(&entry.path(), options, walk, true, false) {
+            Ok(measured) => size_bytes = size_bytes.saturating_add(measured.size_bytes),
+            Err(ReclaimError::MissingInventoryPath { .. }) if walk.tolerate_vanished => {}
+            Err(error) => return Err(error),
+        }
     }
 
     Ok(size_bytes)
@@ -379,4 +396,40 @@ fn lock_walk<'a>(path: &Path, walk: &'a SharedWalk) -> ReclaimResult<MutexGuard<
         path: path.to_path_buf(),
         message: error.to_string(),
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    // A dangling link that is followed is listed by its directory and missing
+    // when read, which is what a file removed during the walk looks like.
+    #[test]
+    fn a_target_size_leaves_out_a_path_that_vanishes_during_the_walk() {
+        let target = std::env::temp_dir().join(format!(
+            "reclaim_target_size_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(target.join("debug")).unwrap();
+        fs::write(target.join("debug/kept"), [0; 7]).unwrap();
+        std::os::unix::fs::symlink(target.join("gone"), target.join("debug/vanished")).unwrap();
+        let options = InventoryOptions {
+            follow_symlinks: true,
+            ..InventoryOptions::default()
+        };
+
+        let size = measure_target_size(&target, &options);
+        let snapshot = snapshot_path(&target, &options);
+        fs::remove_dir_all(&target).unwrap();
+
+        assert_eq!(size, Ok(7));
+        assert!(matches!(
+            snapshot,
+            Err(ReclaimError::MissingInventoryPath { .. })
+        ));
+    }
 }

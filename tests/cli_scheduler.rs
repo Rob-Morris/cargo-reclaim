@@ -393,6 +393,52 @@ fn run_threshold_mode_uses_measured_target_size() -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+// The one-shot run measures targets the way the service does: one that cannot
+// be read is left out with a warning and the others are still checked.
+#[test]
+#[cfg(unix)]
+fn run_threshold_mode_leaves_out_a_target_it_cannot_measure() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TestTemp::new("cli_scheduler_run_unmeasured")?;
+    let root = temp.path().join("root");
+    for name in ["readable", "unreadable"] {
+        let project = root.join(name);
+        fs::create_dir_all(project.join("target/debug/incremental"))?;
+        fs::write(project.join("Cargo.toml"), "[package]\nname = \"sample\"\n")?;
+        fs::write(project.join("target/debug/incremental/cache.bin"), b"cache")?;
+    }
+    let locked = root.join("unreadable/target/debug/incremental");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let config_path = write_config(
+        temp.path(),
+        &format!(
+            "roots = [{}]\n[policy]\nmax_target_size = \"3 B\"\n[background]\nmode = \"threshold\"\n",
+            toml_string(&root)
+        ),
+    )?;
+
+    let output = common::cargo_reclaim_command(temp.path())
+        .args(["scheduler", "run", "--config"])
+        .arg(&config_path)
+        .args(["--run-id", "run-unmeasured", "--log-path"])
+        .arg(temp.path().join("scheduler.jsonl"))
+        .arg("--plan-path")
+        .arg(temp.path().join("plans/run.json"))
+        .arg("--json")
+        .output();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    let output = output?;
+
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(output.status.success(), "{stderr}");
+    let document: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(document["trigger"]["state"], "triggered_plan_only");
+    assert_eq!(document["trigger"]["reason_count"], 1);
+    assert!(stderr.contains("could not be measured"), "{stderr}");
+    Ok(())
+}
+
 #[test]
 fn run_threshold_mode_uses_measured_disk_free_space() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("cli_scheduler_run_disk_threshold")?;

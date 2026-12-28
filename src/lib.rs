@@ -137,6 +137,7 @@ pub use toolchain_hash::{
     resolve_command_toolchain_hash_options, resolve_toolchain_hash_options,
 };
 pub use watcher::{
-    WatcherDecision, WatcherDecisionInput, WatcherDecisionState, WatcherMode,
-    WatcherObservedTarget, WatcherThresholds, WatcherTriggerReason, decide_watcher_thresholds,
+    ObservedTargetSizes, UnmeasuredTarget, WatcherDecision, WatcherDecisionInput,
+    WatcherDecisionState, WatcherMode, WatcherObservedTarget, WatcherThresholds,
+    WatcherTriggerReason, decide_watcher_thresholds, observe_target_sizes,
 };

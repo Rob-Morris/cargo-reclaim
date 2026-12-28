@@ -19,6 +19,7 @@ pub use foundation::{
 };
 pub(crate) use incremental::{incremental_candidates, measure_incremental};
 pub(crate) use recent_write::target_has_recent_write;
+pub(crate) use snapshot::measure_target_size;
 pub use snapshot::{snapshot_path, snapshot_path_parallel, snapshot_target_relative_path};
 pub(crate) use stale_deps::append_stale_deps_candidates;
 pub(crate) use stale_incremental::append_stale_incremental_candidates;

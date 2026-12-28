@@ -83,7 +83,7 @@ The `status` value has these meanings:
 | `unknown` | No state file exists yet. The service has not written state.                                         |
 | `stale`   | The state says `running` but holds no PID.                                                           |
 
-The service never writes `error`. The `problem` line in `status` gives the cause of a `stale` or `unknown` state.
+The service never writes `error`. The `problem` line in `status` gives the cause of a `stale` or `unknown` state, the reason the last cycle failed, or something the last cycle could not do, such as measure a target.
 
 On Linux, the service checks `/proc/<pid>`. A PID with a `/proc` entry is alive.
 A PID without an entry gives `unknown` liveness, so the status stays `running`.
@@ -97,6 +97,8 @@ A `[[background.trigger]]` block combines four parts:
 - **Limiter.** The `only_when_disk_free_below`, `min_free_disk`, or `max_target_size` key.
   A trigger with no limiter always cleans. A trigger with a limiter cleans only when the limiter is breached.
   Disk limiters use a free-space check. `max_target_size` scans target sizes.
+  A target whose size cannot be read is left out of the `max_target_size` check, and the other targets are still checked. `scheduler service status` names it in the `problem` line, and `scheduler run` prints a warning. A file that a build removes while it is being measured is ignored.
+  If a limiter cannot be judged at all, because the roots cannot be scanned or free disk space cannot be read, that cycle fails: the service records the failure in its state and waits for the trigger's next turn. `scheduler run` exits with the error.
 - **Policy and budget.** The trigger `policy`, plus `target_size_goal` and `target_free_disk`.
   A budget stops a run once it has planned enough to reach the goal, which limits what must be rebuilt.
   It never holds back `superseded_objects`: deleting them costs no rebuild, so a run takes all of them and uses the other classes only for what remains of the goal.

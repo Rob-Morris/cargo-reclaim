@@ -1,5 +1,48 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+
+/// A path in the one form in which two paths can be compared: absolute, with
+/// `.` and `..` resolved by name. A relative path is taken from the working
+/// directory, so `project/target` and `/work/project/target` compare equal
+/// when run from `/work`. Symlinks are not resolved. The result is for
+/// comparing only: displayed and saved paths keep the form they were given in.
+pub(crate) fn comparable(path: &Path) -> PathBuf {
+    match std::path::absolute(path) {
+        Ok(absolute) => lexically_normalize(&absolute),
+        // An empty path, or no working directory to resolve against.
+        Err(_) => lexically_normalize(path),
+    }
+}
+
+/// True when `path` is `ancestor` or lies inside it.
+pub(crate) fn is_at_or_inside(path: &Path, ancestor: &Path) -> bool {
+    comparable(path).starts_with(comparable(ancestor))
+}
+
+/// True when one path is the other or lies inside it.
+pub(crate) fn overlap(left: &Path, right: &Path) -> bool {
+    let (left, right) = (comparable(left), comparable(right));
+    left.starts_with(&right) || right.starts_with(&left)
+}
+
+pub(crate) fn lexically_normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // `/..` is `/`; only a relative path can lead with `..`.
+                if !normalized.pop() && !normalized.has_root() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+
+    normalized
+}
 
 /// Leaf metadata does not reveal whether resolving its parents follows a symlink.
 /// Reject redirected ancestry before validating or removing a planned path.
@@ -61,6 +104,19 @@ fn trusted_system_alias(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The filesystem resolves `/..` to `/`. A skip written that way must still
+    // match, or the path it names is not protected.
+    #[cfg(unix)]
+    #[test]
+    fn parent_components_above_the_root_stay_at_the_root() {
+        assert_eq!(comparable(Path::new("/../work/a")), Path::new("/work/a"));
+        assert!(is_at_or_inside(
+            Path::new("/work/a/target"),
+            Path::new("/work/../../../work/a")
+        ));
+        assert_eq!(lexically_normalize(Path::new("../a")), Path::new("../a"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

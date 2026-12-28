@@ -11,6 +11,7 @@ use crate::inventory::{
     append_stale_incremental_candidates,
 };
 use crate::model::{ArtifactClass, Plan, PlanInput, PlanSkip, PlanSkipReason};
+use crate::path_safety::comparable;
 use crate::planner::{
     ActiveObservation, PlannerCandidate, PlannerOptions, TargetContext, WholeTargetMode,
     build_plan_with_active_observation,
@@ -493,25 +494,9 @@ fn plan_skip_from_scan_skip(skip: ScanSkip) -> ReclaimResult<PlanSkip> {
 }
 
 fn has_skipped_descendant(target_root: &Path, inventory_options: &InventoryOptions) -> bool {
-    let target_root = lexically_normalize(target_root);
+    let target_root = comparable(target_root);
     inventory_options.skipped_paths.iter().any(|skipped| {
-        let skipped = lexically_normalize(skipped);
+        let skipped = comparable(skipped);
         skipped != target_root && skipped.starts_with(&target_root)
     })
-}
-
-fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-
-    normalized
 }

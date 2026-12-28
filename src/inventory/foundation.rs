@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::classifier::classify_target_relative_path;
 use crate::error::{ReclaimError, ReclaimResult};
 use crate::model::TargetEvidence;
+use crate::path_safety::{is_at_or_inside, overlap};
 use crate::planner::{PlannerCandidate, TargetContext};
 
 use super::snapshot::snapshot_target_relative_path_from_normalized_child;
@@ -99,37 +100,19 @@ pub(super) fn target_context_from_evidence(
 }
 
 pub(super) fn is_configured_skipped(path: &Path, options: &InventoryOptions) -> bool {
-    let normalized_path = lexically_normalize(path);
-    options.skipped_paths.iter().any(|skipped| {
-        let skipped = lexically_normalize(skipped);
-        normalized_path == skipped || normalized_path.starts_with(skipped)
-    })
+    options
+        .skipped_paths
+        .iter()
+        .any(|skipped| is_at_or_inside(path, skipped))
 }
 
 /// True when a configured skip is at, above or inside `directory`. A directory
 /// candidate is deleted whole, so a skip anywhere in it protects all of it.
 pub(super) fn overlaps_configured_skip(directory: &Path, options: &InventoryOptions) -> bool {
-    let directory = lexically_normalize(directory);
-    options.skipped_paths.iter().any(|skip| {
-        let skip = lexically_normalize(skip);
-        directory.starts_with(&skip) || skip.starts_with(&directory)
-    })
-}
-
-pub(super) fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-
-    normalized
+    options
+        .skipped_paths
+        .iter()
+        .any(|skip| overlap(directory, skip))
 }
 
 #[cfg(test)]

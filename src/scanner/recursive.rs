@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ReclaimResult;
 use crate::model::TargetEvidence;
+use crate::path_safety::{comparable, is_at_or_inside, lexically_normalize};
 
 use super::cargo::detect_cargo_project;
 use super::cargo_config::{
@@ -393,35 +394,16 @@ fn is_under_default_ignored_dir(path: &Path) -> bool {
 }
 
 fn is_configured_ignored(path: &Path, options: &ScannerOptions) -> bool {
-    let normalized_path = lexically_normalize(path);
+    let path = comparable(path);
     options
         .ignored_paths
         .iter()
-        .any(|ignored| lexically_normalize(ignored) == normalized_path)
+        .any(|ignored| comparable(ignored) == path)
 }
 
 fn is_configured_skipped(path: &Path, options: &ScannerOptions) -> bool {
-    let normalized_path = lexically_normalize(path);
-    options.skipped_paths.iter().any(|skipped| {
-        let skipped = lexically_normalize(skipped);
-        normalized_path == skipped || normalized_path.starts_with(skipped)
-    })
-}
-
-fn lexically_normalize(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !normalized.pop() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-
-    normalized
+    options
+        .skipped_paths
+        .iter()
+        .any(|skipped| is_at_or_inside(path, skipped))
 }

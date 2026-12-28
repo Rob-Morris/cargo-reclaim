@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::planner::is_within_keep_window;
 
-use super::foundation::lexically_normalize;
+use crate::path_safety::comparable;
 
 /// Whether anything in the target was written inside the keep window. A build
 /// writes into its target continuously, so this shows an active build that the
@@ -23,9 +23,9 @@ pub(crate) fn target_has_recent_write(
 ) -> io::Result<bool> {
     let skipped = skipped
         .iter()
-        .map(|skip| lexically_normalize(skip))
+        .map(|skip| comparable(skip))
         .collect::<Vec<_>>();
-    let mut pending = vec![lexically_normalize(target_root)];
+    let mut pending = vec![comparable(target_root)];
     while let Some(path) = pending.pop() {
         if skipped.iter().any(|skip| path.starts_with(skip)) {
             continue;

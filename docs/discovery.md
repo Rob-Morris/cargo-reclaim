@@ -16,6 +16,7 @@ cargo-reclaim finds Cargo target directories under each root. It reports their m
 
 Pass `--ignore <path>` to report a path as ignored. Pass `--skip <path>` to prune a path and its descendants from the scan.
 A skipped path inside a directory that would be deleted whole, such as an incremental cache, keeps that whole directory out of the plan.
+An ignored or skipped path matches whether it and the scan root are written as relative or absolute paths: both are compared as absolute paths, a relative one taken from the working directory. Symlinks are not resolved, and reports show each path as it was given.
 Pass `--follow-symlinks` or `--cross-filesystems` to widen the scan.
 
 ## Partial artifact cleanup

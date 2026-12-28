@@ -38,25 +38,20 @@ fn decide_candidate(
     active_observation: &ActiveObservation,
     now: SystemTime,
 ) -> ReclaimResult<PlanEntry> {
+    if candidate.artifact_class == ArtifactClass::WholeTarget {
+        return plan_whole_target_candidate(policy, candidate, options, active_observation, now);
+    }
+
     let PlannerCandidate {
         snapshot,
         artifact_class,
         evidence,
         target_context,
         target_newest_modified,
+        target_write_error,
+        newest_write,
+        cargo_lock_missing,
     } = candidate;
-
-    if artifact_class == ArtifactClass::WholeTarget {
-        return plan_whole_target_candidate(
-            policy,
-            snapshot,
-            evidence,
-            target_context,
-            options,
-            active_observation,
-            now,
-        );
-    }
 
     if artifact_class == ArtifactClass::Unknown {
         return PlanEntry::new(
@@ -134,6 +129,9 @@ fn decide_candidate(
     // profile's Cargo lock, so no Cargo build writes the directory while the same
     // rule is re-evaluated and the files are removed.
     if artifact_class == ArtifactClass::SupersededObjects {
+        if cargo_lock_missing {
+            return preserved_without_cargo_lock(snapshot, artifact_class, evidence);
+        }
         if is_under_keep_size(&snapshot, options) {
             return PlanEntry::preserved(
                 snapshot,
@@ -194,30 +192,35 @@ fn decide_candidate(
     // only guard for StaleDeps/StaleIncremental, whose own mtimes are old by
     // definition, so the per-file check below never protects them. Reclaim
     // happens between builds, where cargo re-plans and rebuilds anything removed.
+    let target_writes = TargetWrites {
+        newest: target_newest_modified,
+        error: target_write_error,
+    };
     if !options.interrupt_active_build
-        && is_modified_within(
-            &target_newest_modified,
-            options.recent_write_keep_window,
-            now,
-        )
+        && let Some(reason) = target_writes.skip_reason(options, now)
     {
         return PlanEntry::new(
             snapshot,
             artifact_class,
             evidence,
             PlanAction::SkipActive,
-            "target was written within the active-project keep window",
+            reason,
             false,
         );
     }
 
     // No active build: protect only the recent-write hot set. Between builds cargo
     // re-plans and rebuilds any output we remove, so age-based reclaim is recoverable.
-    if !matches!(
+    // A directory measured as a whole is as young as the newest write inside it.
+    let own_newest_write = if matches!(
         artifact_class,
         ArtifactClass::StaleDeps | ArtifactClass::StaleIncremental
-    ) && is_modified_within(&snapshot.modified, options.recent_write_keep_window, now)
-    {
+    ) {
+        newest_write
+    } else {
+        snapshot.modified.max(newest_write)
+    };
+    if is_modified_within(&own_newest_write, options.recent_write_keep_window, now) {
         return PlanEntry::new(
             snapshot,
             artifact_class,
@@ -226,6 +229,10 @@ fn decide_candidate(
             "recent target writes are inside the active-project keep window",
             false,
         );
+    }
+
+    if cargo_lock_missing {
+        return preserved_without_cargo_lock(snapshot, artifact_class, evidence);
     }
 
     if is_under_keep_size(&snapshot, options) {
@@ -270,15 +277,60 @@ fn decide_candidate(
     )
 }
 
+/// Apply deletes incremental caches and superseded objects only under the
+/// profile's Cargo locks, and takes them only where Cargo left a lock file. A
+/// disruptive trigger does not waive that, so such a candidate is never offered.
+fn preserved_without_cargo_lock(
+    snapshot: PathSnapshot,
+    artifact_class: ArtifactClass,
+    evidence: TargetEvidence,
+) -> ReclaimResult<PlanEntry> {
+    PlanEntry::preserved(
+        snapshot,
+        artifact_class,
+        evidence,
+        "no Cargo lock file in the profile, so a running build cannot be excluded",
+    )
+}
+
+/// What is known about writes anywhere in a candidate's target.
+struct TargetWrites {
+    newest: Option<SystemTime>,
+    error: Option<String>,
+}
+
+impl TargetWrites {
+    /// Why apply would refuse the target as active, if it would.
+    fn skip_reason(&self, options: &PlannerOptions, now: SystemTime) -> Option<String> {
+        if let Some(error) = &self.error {
+            return Some(format!(
+                "cannot check the target for recent writes: {error}"
+            ));
+        }
+        is_modified_within(&self.newest, options.recent_write_keep_window, now)
+            .then(|| "target was written within the active-project keep window".to_string())
+    }
+}
+
 fn plan_whole_target_candidate(
     policy: PolicyKind,
-    snapshot: PathSnapshot,
-    evidence: TargetEvidence,
-    target_context: Option<TargetContext>,
+    candidate: PlannerCandidate,
     options: &PlannerOptions,
     active_observation: &ActiveObservation,
     now: SystemTime,
 ) -> ReclaimResult<PlanEntry> {
+    let PlannerCandidate {
+        snapshot,
+        evidence,
+        target_context,
+        target_newest_modified,
+        target_write_error,
+        ..
+    } = candidate;
+    let target_writes = TargetWrites {
+        newest: target_newest_modified,
+        error: target_write_error,
+    };
     match options.whole_target_mode {
         WholeTargetMode::Off => PlanEntry::preserved(
             snapshot,
@@ -315,6 +367,19 @@ fn plan_whole_target_candidate(
                     evidence,
                     PlanAction::SkipActive,
                     "recent target writes are inside the active-project keep window",
+                    false,
+                );
+            }
+
+            if !options.interrupt_active_build
+                && let Some(reason) = target_writes.skip_reason(options, now)
+            {
+                return PlanEntry::new(
+                    snapshot,
+                    ArtifactClass::WholeTarget,
+                    evidence,
+                    PlanAction::SkipActive,
+                    reason,
                     false,
                 );
             }

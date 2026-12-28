@@ -66,6 +66,37 @@ pub(crate) fn profile_of_object_directory(object_directory: &Path) -> Option<&Pa
         .flatten()
 }
 
+/// Cargo's build locks in a profile directory. Cargo 1.95 holds `.cargo-lock`
+/// exclusively for a whole build. Cargo 1.97 and later hold it shared and take
+/// `.cargo-build-lock` exclusively, and with a separate `build.build-dir` the
+/// profile that holds the objects and caches has only `.cargo-build-lock`.
+/// The build lock comes first so a newer Cargo's shared lock is not disturbed
+/// while it builds.
+pub(crate) const CARGO_LOCK_FILES: [&str; 2] = [".cargo-build-lock", ".cargo-lock"];
+
+/// True when Cargo has left either of its lock files in `profile`. Without one
+/// nothing shows that Cargo locks the directory, and apply deletes nothing
+/// there that needs the lock.
+pub(crate) fn has_cargo_lock_file(profile: &Path) -> bool {
+    CARGO_LOCK_FILES
+        .iter()
+        .any(|name| fs::symlink_metadata(profile.join(name)).is_ok())
+}
+
+/// The profile an incremental cache path belongs to: the parent of an
+/// `incremental` ancestor that holds a Cargo lock file. Names and markers are
+/// not evidence that Cargo locks the directory, so they are not consulted.
+pub(crate) fn incremental_cache_profile(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .filter(|ancestor| {
+            ancestor
+                .file_name()
+                .is_some_and(|name| name == "incremental")
+        })
+        .filter_map(Path::parent)
+        .find(|profile| has_cargo_lock_file(profile))
+}
+
 fn unit_directories(package_dir: &Path) -> io::Result<Vec<PathBuf>> {
     if !is_directory(package_dir)? {
         return Ok(Vec::new());

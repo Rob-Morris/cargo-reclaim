@@ -4,14 +4,10 @@ use std::path::Path;
 use fs2::FileExt;
 
 use super::directory_time::DirectoryTime;
+use crate::cargo_layout::has_cargo_lock_file;
 
-/// Cargo's build locks in a profile directory. Cargo 1.95 holds `.cargo-lock`
-/// exclusively for a whole build. Cargo 1.97 and later hold it shared and take
-/// `.cargo-build-lock` exclusively, and with a separate `build.build-dir` the
-/// profile that holds the objects and caches has only `.cargo-build-lock`.
-/// Holding both exclusively excludes every one of them. The build lock comes
-/// first so a newer Cargo's shared lock is not disturbed while it builds.
-const LOCK_FILES: [&str; 2] = [".cargo-build-lock", ".cargo-lock"];
+/// Holding both of Cargo's lock files exclusively excludes every Cargo version.
+const LOCK_FILES: [&str; 2] = crate::cargo_layout::CARGO_LOCK_FILES;
 
 /// Held through revalidation and deletion. The lock files sit beside the
 /// profile's artifact directories and are never deleted.
@@ -31,7 +27,7 @@ impl CargoCacheLock {
     /// back and the new file is given the same time.
     pub(super) fn acquire(profile: &Path) -> Result<Self, String> {
         crate::path_safety::require_real_directories(profile)?;
-        if !has_lock_file(profile) {
+        if !has_cargo_lock_file(profile) {
             return Err(format!(
                 "profile {} has no Cargo lock file, so a running build cannot be excluded",
                 profile.display()
@@ -132,27 +128,6 @@ impl Drop for CargoCacheLock {
     }
 }
 
-/// True when Cargo has left either of its lock files in `profile`.
-fn has_lock_file(profile: &Path) -> bool {
-    LOCK_FILES
-        .iter()
-        .any(|name| fs::symlink_metadata(profile.join(name)).is_ok())
-}
-
-/// The profile an incremental cache path belongs to: the parent of an
-/// `incremental` ancestor that holds a Cargo lock file. Names and markers are
-/// not evidence that Cargo locks the directory, so they are not consulted.
-pub(super) fn incremental_cache_profile(path: &Path) -> Option<&Path> {
-    path.ancestors()
-        .filter(|ancestor| {
-            ancestor
-                .file_name()
-                .is_some_and(|name| name == "incremental")
-        })
-        .filter_map(Path::parent)
-        .find(|profile| has_lock_file(profile))
-}
-
 #[cfg(unix)]
 fn verify_lock_identity(file: &File, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
@@ -190,6 +165,7 @@ fn verify_lock_identity(_file: &File, _path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cargo_layout::incremental_cache_profile;
 
     struct Fixture(std::path::PathBuf);
 

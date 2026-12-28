@@ -49,7 +49,7 @@ fn cache_candidate(
     let mut candidate =
         PlannerCandidate::new(snapshot, ArtifactClass::Incremental, evidence.clone())
             .with_target_context(context.clone());
-    candidate.target_newest_modified = newest;
+    candidate.newest_write = newest;
     Ok(candidate)
 }
 

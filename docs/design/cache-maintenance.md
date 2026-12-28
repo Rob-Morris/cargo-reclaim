@@ -111,16 +111,24 @@ alike.
 
 When a keep window is set, the planner asks the same question apply asks: was
 anything in the target written inside the window? One function answers it for
-both. It reads metadata only, stops at the first recent write, does not enter
-configured skips, and protects a write whose age equals the window. A path that
-vanishes or cannot be read during the walk counts as activity, so the caches
-are preserved and the plan still completes. Without this a plan offered caches
-of a target with a recent dependency write, apply refused them, and a budgeted
-run that chose them freed nothing. Without a keep window the target is not
-walked.
+both, under every policy and for a whole target. It reads metadata only, stops
+at the first recent write, does not enter configured skips, and protects a
+write whose age equals the window. A path that vanishes or cannot be read
+during the walk cannot show the target is idle, so its entries are preserved
+with the error as their reason and the plan still completes. Without this a
+plan offered caches of a target with a recent dependency write, apply refused
+them, and a budgeted run that chose them freed nothing. The target is not
+walked without a keep window, under a disruptive trigger, which waives the
+check at apply too, or when a candidate's own time already shows a recent
+write.
+
+The planner also preserves a cache or an object group whose profile has no
+Cargo lock file, because apply never deletes there. The check reads the
+directory and creates nothing.
 
 Candidate age is the newest descendant write, not the cache directory's own
-mtime. Configured skips use the inventory's lexical path normalization; a
+mtime. It belongs to the candidate, not to the target, so a disruptive trigger
+does not waive it: apply rechecks it under the lock whatever the trigger. Configured skips use the inventory's lexical path normalization; a
 skipped descendant protects its aggregate cache even when an equivalent path
 contains `..`. Saved incremental directory plans carry a metadata-only
 fingerprint of descendant names, kinds, lengths and mtimes. Apply revalidates it
@@ -233,7 +241,10 @@ fingerprint has its own prefix, so it can never match a whole-path fingerprint
 of the directory.
 
 In a per-file inventory (`balanced` and broader) the group replaces the file
-candidates it covers, so no file is planned twice.
+candidates it covers, so no file is planned twice. The groups come first in the
+plan. Apply works through a plan in order, and those policies also plan the
+current set's objects: removing them first would leave one set, nothing would
+be superseded, and the group would be skipped as stale.
 
 ### Reclaim budgets
 

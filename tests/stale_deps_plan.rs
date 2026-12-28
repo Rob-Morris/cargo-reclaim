@@ -586,6 +586,7 @@ fn write_incremental_session(
         .join(unit)
         .join(session);
     fs::create_dir_all(&dir)?;
+    common::leave_cargo_lock(&root.join("target").join(profile))?;
     fs::write(dir.join("dep-graph.bin"), b"dep graph")?;
     fs::write(dir.join("query-cache.bin"), b"query cache")?;
     fs::write(dir.join("work-products.bin"), b"work products")?;

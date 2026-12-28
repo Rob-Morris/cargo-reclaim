@@ -68,7 +68,10 @@ pub(crate) fn superseded_object_groups(
     Ok(groups)
 }
 
-/// Add the groups to a per-file inventory, replacing the file candidates they cover.
+/// Add the groups to a per-file inventory, replacing the file candidates they
+/// cover. The groups go first: apply works through a plan in order, and
+/// deleting another file of an object directory before its group changes what
+/// the directory's sets look like, so the group would no longer match the plan.
 pub(crate) fn append_superseded_object_candidates(
     target_root: &Path,
     evidence: &TargetEvidence,
@@ -82,7 +85,7 @@ pub(crate) fn append_superseded_object_candidates(
         .flat_map(|group| group.files.iter().map(PathBuf::as_path))
         .collect();
     candidates.retain(|candidate| !grouped_files.contains(candidate.snapshot.path.as_path()));
-    candidates.extend(groups.into_iter().map(|group| group.candidate));
+    candidates.splice(0..0, groups.into_iter().map(|group| group.candidate));
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+mod apply_checks;
 mod contents;
 mod fingerprint;
 mod foundation;
@@ -9,6 +10,7 @@ mod stale_deps;
 mod stale_incremental;
 mod superseded_objects;
 
+pub(crate) use apply_checks::note_apply_checks;
 pub use contents::{
     planner_candidates_from_target_root, planner_candidates_from_target_root_with_context,
 };

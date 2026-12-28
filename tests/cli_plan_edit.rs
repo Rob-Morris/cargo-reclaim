@@ -83,6 +83,7 @@ fn edit_plan_deselects_without_deleting_on_apply_validation() -> Result<(), Box<
     write_manifest(temp.path())?;
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::write(&artifact, b"abc")?;
     let plan_path = temp.path().join("saved-plan.json");
 
@@ -93,12 +94,19 @@ fn edit_plan_deselects_without_deleting_on_apply_validation() -> Result<(), Box<
         .output()?;
     assert!(plan_output.status.success());
 
+    // Cargo's lock file is listed beside the cache.
     let before = plan_json(&plan_path)?;
-    let entry_path = before["plan"]["entries"][0]["snapshot"]["path"]
+    let cache = before["plan"]["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .position(|entry| entry["artifact_class"] == "incremental")
+        .expect("cache entry");
+    let entry_path = before["plan"]["entries"][cache]["snapshot"]["path"]
         .as_str()
         .expect("persisted path")
         .to_string();
-    assert_eq!(before["plan"]["entries"][0]["action"], "delete");
+    assert_eq!(before["plan"]["entries"][cache]["action"], "delete");
 
     let edit_output = Command::new(env!("CARGO_BIN_EXE_cargo-reclaim"))
         .args(["edit-plan", "--plan"])
@@ -112,14 +120,17 @@ fn edit_plan_deselects_without_deleting_on_apply_validation() -> Result<(), Box<
     assert!(stdout.contains("deselected: 1"));
 
     let after = plan_json(&plan_path)?;
-    assert_eq!(after["plan"]["entries"][0]["action"], "preserve");
-    assert_eq!(after["plan"]["entries"][0]["requires_confirmation"], false);
+    assert_eq!(after["plan"]["entries"][cache]["action"], "preserve");
     assert_eq!(
-        after["plan"]["entries"][0]["policy_reason"],
+        after["plan"]["entries"][cache]["requires_confirmation"],
+        false
+    );
+    assert_eq!(
+        after["plan"]["entries"][cache]["policy_reason"],
         "explicitly preserved by selection"
     );
     assert_eq!(after["plan"]["totals"]["delete_candidate_count"], 0);
-    assert_eq!(after["plan"]["totals"]["preserved_count"], 1);
+    assert_eq!(after["plan"]["totals"]["preserved_count"], 2);
 
     let apply_output = common::cargo_reclaim_command(temp.path())
         .args(["apply", "--plan"])
@@ -237,6 +248,9 @@ fn edit_plan_interactive_selects_entry_index() -> Result<(), Box<dyn Error>> {
 #[test]
 fn edit_plan_interactive_selects_project_group() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("cli_edit_plan_interactive_project")?;
+    // A project group lists what the plan offers, and a cache is offered only
+    // from a profile with a Cargo lock file. The file is a third entry.
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     let plan_path = write_two_entry_plan(&temp)?;
 
     let output = edit_plan_interactive_output(&plan_path, "p1\nyes\n", &[])?;
@@ -250,7 +264,7 @@ fn edit_plan_interactive_selects_project_group() -> Result<(), Box<dyn Error>> {
 
     let after = plan_json(&plan_path)?;
     let entries = after["plan"]["entries"].as_array().expect("entries");
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     let incremental = entries
         .iter()
         .find(|entry| entry["artifact_class"] == "incremental")
@@ -944,6 +958,7 @@ fn write_whole_target_plan(temp: &TestTemp) -> Result<PathBuf, Box<dyn Error>> {
 fn write_strong_marker_plan(temp: &TestTemp) -> Result<PathBuf, Box<dyn Error>> {
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::create_dir_all(temp.path().join("target/doc"))?;
     fs::write(
         temp.path().join("target/CACHEDIR.TAG"),
@@ -968,6 +983,7 @@ fn write_strong_marker_plan(temp: &TestTemp) -> Result<PathBuf, Box<dyn Error>> 
 fn write_plan_with_unknown_entry(temp: &TestTemp) -> Result<PathBuf, Box<dyn Error>> {
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::create_dir_all(temp.path().join("target/mystery"))?;
     fs::write(
         temp.path().join("target/debug/incremental/cache.bin"),

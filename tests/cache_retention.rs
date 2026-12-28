@@ -172,6 +172,7 @@ fn conservative_inventory_measures_caches_and_preserves_compiled_outputs()
     for profile in profiles {
         let base = target.join(profile);
         fs::create_dir_all(base.join("incremental/session"))?;
+        common::leave_cargo_lock(&base)?;
         fs::create_dir_all(base.join("deps"))?;
         fs::create_dir_all(base.join(".fingerprint/broken"))?;
         fs::write(base.join("incremental/session/cache"), b"cache")?;
@@ -196,7 +197,7 @@ fn conservative_inventory_measures_caches_and_preserves_compiled_outputs()
                 && entry.action == PlanAction::Delete)
     );
     assert!(
-        !target.join("debug/.cargo-lock").exists(),
+        !target.join("debug/.cargo-build-lock").exists(),
         "planning must remain read-only"
     );
     Ok(())
@@ -423,40 +424,187 @@ fn conservative_plans_every_class_the_policy_may_delete() -> Result<(), Box<dyn 
     Ok(())
 }
 
-// Apply refuses a cache while anything in its target was written inside the keep
-// window. Planning must refuse it too, or a budget spends itself on that cache
-// and the run frees nothing.
+// Apply refuses every class but superseded objects while anything in the target
+// was written inside the keep window. Planning must refuse them too, under every
+// policy, or a budget spends itself on that target and the run frees nothing.
 #[cfg(unix)]
 #[test]
 fn a_budget_passes_over_an_active_target_for_an_idle_one() -> Result<(), Box<dyn Error>> {
-    use cargo_reclaim::ArtifactClass;
+    for policy in [PolicyKind::Conservative, PolicyKind::Balanced] {
+        let temp = Temp::new()?;
+        let active = idle_project(&temp, "active", 100, 72 * HOUR);
+        let idle = idle_project(&temp, "idle", 50, 72 * HOUR);
+        // A build rewrote a fingerprint. The caches are old, and so is every
+        // path a per-file inventory lists: it does not look inside the unit.
+        fs::write(
+            active.join("target/debug/.fingerprint/unit/invoked.timestamp"),
+            b"rebuilt",
+        )?;
+        let options = PlannerOptions {
+            recent_write_keep_window: Some(48 * HOUR),
+            minimum_reclaim_bytes: Some(40),
+            ..Default::default()
+        };
+
+        let plan = build_plan_from_roots_with_options(
+            [&active, &idle],
+            policy,
+            &ScannerOptions::default(),
+            &InventoryOptions::default(),
+            &options,
+            SystemTime::now(),
+        )?;
+
+        let offered_from_active = plan
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.snapshot.path.starts_with(&active) && entry.action == PlanAction::Delete
+            })
+            .map(|entry| entry.snapshot.path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(offered_from_active, Vec::<PathBuf>::new(), "{policy:?}");
+        let idle_deletes = plan
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.snapshot.path.starts_with(&idle) && entry.action == PlanAction::Delete
+            })
+            .map(|entry| entry.snapshot.size_bytes)
+            .sum::<u64>();
+        assert!(
+            idle_deletes >= 40,
+            "{policy:?}: the idle target must meet the budget"
+        );
+    }
+    Ok(())
+}
+
+// Apply rechecks a whole target for recent writes before deleting it, so the
+// plan must not offer one on the strength of the directory's own time.
+#[cfg(unix)]
+#[test]
+fn a_whole_target_with_a_recent_write_inside_is_not_offered() -> Result<(), Box<dyn Error>> {
+    use cargo_reclaim::{ArtifactClass, WholeTargetMode};
     let temp = Temp::new()?;
-    let active = idle_project(&temp, "active", 100, 72 * HOUR);
-    let idle = idle_project(&temp, "idle", 50, 72 * HOUR);
-    // A build wrote a dependency output; the caches themselves are old.
-    fs::write(active.join("target/debug/deps/libdep.rlib"), b"rebuilt")?;
+    let active = idle_project(&temp, "active", 5, 72 * HOUR);
+    let idle = idle_project(&temp, "idle", 5, 72 * HOUR);
+    fs::write(
+        active.join("target/debug/.fingerprint/unit/invoked.timestamp"),
+        b"rebuilt",
+    )?;
     let options = PlannerOptions {
         recent_write_keep_window: Some(48 * HOUR),
-        minimum_reclaim_bytes: Some(40),
+        whole_target_mode: WholeTargetMode::DeleteConfirmed,
         ..Default::default()
     };
 
-    let plan = conservative_plan(&[&active, &idle], &ScannerOptions::default(), &options);
+    let plan = build_plan_from_roots_with_options(
+        [&active, &idle],
+        PolicyKind::Aggressive,
+        &ScannerOptions::default(),
+        &InventoryOptions::default(),
+        &options,
+        SystemTime::now(),
+    )?;
 
-    for (path, action) in actions(&plan, ArtifactClass::Incremental) {
-        if path.starts_with(&active) {
-            assert_eq!(*action, PlanAction::SkipActive, "{}", path.display());
-        }
+    let targets = actions(&plan, ArtifactClass::WholeTarget);
+    assert_eq!(
+        targets,
+        [
+            (active.join("target").as_path(), &PlanAction::SkipActive),
+            (idle.join("target").as_path(), &PlanAction::Delete),
+        ]
+    );
+    Ok(())
+}
+
+// A disruptive trigger waives the target-wide protection, but apply still
+// refuses a cache with a write of its own inside the keep window.
+#[cfg(unix)]
+#[test]
+fn interrupting_builds_still_preserves_a_cache_with_a_recent_write_of_its_own()
+-> Result<(), Box<dyn Error>> {
+    use cargo_reclaim::ArtifactClass;
+    let temp = Temp::new()?;
+    let project = idle_project(&temp, "app", 5, 72 * HOUR);
+    let written = project.join("target/debug/incremental");
+    fs::write(written.join("session/cache"), b"rewritten")?;
+    let options = PlannerOptions {
+        recent_write_keep_window: Some(48 * HOUR),
+        interrupt_active_build: true,
+        ..Default::default()
+    };
+
+    let plan = conservative_plan(&[&project], &ScannerOptions::default(), &options);
+
+    let caches = actions(&plan, ArtifactClass::Incremental);
+    assert_eq!(caches.len(), 2);
+    for (path, action) in caches {
+        let expected = if path == written {
+            PlanAction::SkipActive
+        } else {
+            PlanAction::Delete
+        };
+        assert_eq!(*action, expected, "{}", path.display());
     }
-    let idle_deletes = plan
-        .entries
-        .iter()
-        .filter(|entry| {
-            entry.snapshot.path.starts_with(&idle) && entry.action == PlanAction::Delete
-        })
-        .map(|entry| entry.snapshot.size_bytes)
-        .sum::<u64>();
-    assert!(idle_deletes >= 40, "the idle target must meet the budget");
+    Ok(())
+}
+
+// Apply deletes a cache only under the profile's Cargo locks, and takes them
+// only where Cargo left a lock file. A cache it will always refuse must not be
+// offered, or it uses up a budget.
+#[cfg(unix)]
+#[test]
+fn a_cache_in_a_profile_without_a_cargo_lock_file_is_not_offered() -> Result<(), Box<dyn Error>> {
+    for policy in [PolicyKind::Conservative, PolicyKind::Balanced] {
+        let temp = Temp::new()?;
+        let unlocked = idle_project(&temp, "unlocked", 100, 72 * HOUR);
+        let locked = idle_project(&temp, "locked", 50, 72 * HOUR);
+        for profile in ["debug", "aarch64-apple-darwin/release"] {
+            let profile = unlocked.join("target").join(profile);
+            fs::remove_file(profile.join(".cargo-lock"))?;
+            File::open(&profile)?.set_modified(SystemTime::now() - 72 * HOUR)?;
+        }
+        let options = PlannerOptions {
+            recent_write_keep_window: Some(48 * HOUR),
+            minimum_reclaim_bytes: Some(40),
+            ..Default::default()
+        };
+
+        let plan = build_plan_from_roots_with_options(
+            [&unlocked, &locked],
+            policy,
+            &ScannerOptions::default(),
+            &InventoryOptions::default(),
+            &options,
+            SystemTime::now(),
+        )?;
+
+        let caches = plan
+            .entries
+            .iter()
+            .filter(|entry| entry.artifact_class == cargo_reclaim::ArtifactClass::Incremental)
+            .collect::<Vec<_>>();
+        assert_eq!(caches.len(), 4, "{policy:?}");
+        for cache in &caches {
+            if cache.snapshot.path.starts_with(&unlocked) {
+                assert_eq!(cache.action, PlanAction::Preserve, "{policy:?}");
+                assert!(
+                    cache.policy_reason.contains("no Cargo lock file"),
+                    "{policy:?}: {}",
+                    cache.policy_reason
+                );
+            }
+        }
+        assert!(
+            caches
+                .iter()
+                .any(|cache| cache.snapshot.path.starts_with(&locked)
+                    && cache.action == PlanAction::Delete),
+            "{policy:?}: the budget must be met from the profile that can be locked"
+        );
+    }
     Ok(())
 }
 
@@ -495,6 +643,23 @@ fn a_target_that_cannot_be_walked_is_treated_as_active() -> Result<(), Box<dyn E
             .all(|(_, action)| **action == PlanAction::SkipActive),
         "{caches:?}"
     );
+    // The reason is the failed check, not a write that was never seen.
+    for entry in &plan.entries {
+        if entry.artifact_class == ArtifactClass::Incremental {
+            assert!(
+                entry
+                    .policy_reason
+                    .contains("cannot check the target for recent writes"),
+                "{}",
+                entry.policy_reason
+            );
+            assert!(
+                entry.policy_reason.contains("Permission denied"),
+                "{}",
+                entry.policy_reason
+            );
+        }
+    }
     Ok(())
 }
 

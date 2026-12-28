@@ -126,7 +126,7 @@ fn delete_cache_entry_under_cargo_lock(
     if let Some(result) = activity.and_then(|activity| activity.activity_skip(entry)) {
         return result;
     }
-    let Some(profile) = cargo_lock::incremental_cache_profile(path) else {
+    let Some(profile) = crate::cargo_layout::incremental_cache_profile(path) else {
         return skipped(
             entry,
             ApplyEntryStatus::SkipLocked,

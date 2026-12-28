@@ -12,6 +12,7 @@ fn plan_command_prints_dry_run_summary_and_entries() -> Result<(), Box<dyn Error
     let temp = TestTemp::new("cli_plan_summary")?;
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::create_dir_all(temp.path().join("target/doc"))?;
     fs::write(
         temp.path().join("target/debug/incremental/cache.bin"),
@@ -29,7 +30,8 @@ fn plan_command_prints_dry_run_summary_and_entries() -> Result<(), Box<dyn Error
     assert!(stdout.contains("cargo-reclaim plan dry-run"));
     assert!(stdout.contains("dry-run only; no files were deleted or modified"));
     assert!(stdout.contains("policy: balanced"));
-    assert!(stdout.contains("entries: 2"));
+    // The cache, the docs and Cargo's lock file.
+    assert!(stdout.contains("entries: 3"));
     assert!(stdout.contains("delete\tincremental\t"));
     assert!(stdout.contains("preserve\tdocs\t"));
     assert!(contains_path_fragment(&stdout, "target/debug/incremental"));
@@ -44,6 +46,7 @@ fn plan_command_prints_skipped_scan_paths_when_present() -> Result<(), Box<dyn E
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join(".git"))?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::write(
         temp.path().join("target/debug/incremental/cache.bin"),
         b"abc",
@@ -146,6 +149,7 @@ fn plan_json_outputs_single_dry_run_document() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("cli_plan_json")?;
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::create_dir_all(temp.path().join("target/doc"))?;
     fs::write(
         temp.path().join("target/debug/incremental/cache.bin"),
@@ -168,9 +172,10 @@ fn plan_json_outputs_single_dry_run_document() -> Result<(), Box<dyn Error>> {
     assert_eq!(document["command"], "plan");
     assert_eq!(document["dry_run"], true);
     assert_eq!(document["policy"], "balanced");
-    assert_eq!(document["totals"]["entry_count"], 2);
+    // The cache, the docs and Cargo's lock file.
+    assert_eq!(document["totals"]["entry_count"], 3);
     assert_eq!(document["totals"]["delete_candidate_count"], 1);
-    assert_eq!(document["totals"]["preserved_count"], 1);
+    assert_eq!(document["totals"]["preserved_count"], 2);
 
     let entries = document["entries"].as_array().expect("entries array");
     let incremental = entries
@@ -710,6 +715,7 @@ fn apply_validates_explicit_plan_without_deleting_files() -> Result<(), Box<dyn 
     write_manifest(temp.path())?;
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::write(&artifact, b"abc")?;
     let plan_path = temp.path().join("saved-plan.json");
 
@@ -742,6 +748,7 @@ fn apply_json_reports_validation_without_deleting_files() -> Result<(), Box<dyn 
     write_manifest(temp.path())?;
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::write(&artifact, b"abc")?;
     let plan_path = temp.path().join("saved-plan.json");
 
@@ -766,7 +773,17 @@ fn apply_json_reports_validation_without_deleting_files() -> Result<(), Box<dyn 
     assert_eq!(document["dry_run"], true);
     assert_eq!(document["totals"]["would_delete_count"], 1);
     assert!(document["totals"]["would_delete_bytes"].as_u64().is_some());
-    assert_eq!(document["entries"][0]["status"], "would_delete");
+    let cache = document["entries"]
+        .as_array()
+        .expect("entries array")
+        .iter()
+        .find(|entry| {
+            entry["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("incremental"))
+        })
+        .expect("cache entry");
+    assert_eq!(cache["status"], "would_delete");
     Ok(())
 }
 
@@ -852,6 +869,7 @@ fn apply_reports_stale_skip_after_target_changes() -> Result<(), Box<dyn Error>>
     write_manifest(temp.path())?;
     let artifact = temp.path().join("target/debug/incremental/cache.bin");
     fs::create_dir_all(artifact.parent().expect("artifact parent"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::write(&artifact, b"abc")?;
     let plan_path = temp.path().join("saved-plan.json");
 

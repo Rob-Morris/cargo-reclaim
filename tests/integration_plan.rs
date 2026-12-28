@@ -21,6 +21,7 @@ fn scanned_project_target_builds_policy_plan_from_artifact_boundaries() -> Resul
     let temp = TestTemp::new("integration_project_plan")?;
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::create_dir_all(temp.path().join("target/debug/.rustdoc_fingerprint"))?;
     fs::create_dir_all(temp.path().join("target/sqlx-tmp"))?;
     fs::create_dir_all(temp.path().join("target/doc"))?;
@@ -596,6 +597,7 @@ fn no_policy_deletes_temporary_directories_or_their_contents() -> Result<(), Box
             let matched = target.join(format!("debug/native/sample-{hash}"));
             fs::create_dir_all(&matched)?;
             fs::create_dir_all(target.join("debug/incremental/session"))?;
+            common::leave_cargo_lock(&target.join("debug"))?;
 
             let plan = build_plan_from_roots(
                 [temp.path()],
@@ -646,6 +648,7 @@ fn a_skip_inside_a_directory_candidate_protects_the_whole_directory() -> Result<
             let temp = TestTemp::new("integration_skip_inside_directory")?;
             write_manifest(temp.path())?;
             let debug = temp.path().join("target/debug");
+            common::leave_cargo_lock(&debug)?;
             // Candidates that are directories: a cache, fingerprints, build-script
             // output, and a hash-matched intermediate directory.
             let directories = [
@@ -719,6 +722,7 @@ fn scanner_skips_are_carried_as_plan_diagnostics() -> Result<(), Box<dyn Error>>
     write_manifest(temp.path())?;
     fs::create_dir_all(temp.path().join(".git"))?;
     fs::create_dir_all(temp.path().join("target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("target/debug"))?;
     fs::write(
         temp.path().join("target/debug/incremental/cache.bin"),
         b"abc",
@@ -825,6 +829,7 @@ fn configured_custom_target_builds_policy_plan_from_scanned_roots() -> Result<()
         "[build]\ntarget-dir = \"custom-target\"\n",
     )?;
     fs::create_dir_all(temp.path().join("custom-target/debug/incremental"))?;
+    common::leave_cargo_lock(&temp.path().join("custom-target/debug"))?;
     fs::write(
         temp.path()
             .join("custom-target/debug/incremental/cache.bin"),

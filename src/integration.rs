@@ -310,7 +310,9 @@ fn build_plan_from_scan_items_with_active_observation_impl(
         if policy == PolicyKind::Conservative
             && planner_options.whole_target_mode == WholeTargetMode::Off
         {
-            if let Some(mut target_candidates) = or_skip_target(
+            // A target's caches come before its object groups, as apply
+            // works through them.
+            let mut target_candidates = or_skip_target(
                 crate::inventory::incremental_candidates(
                     &target_candidate.path,
                     &evidence,
@@ -318,28 +320,8 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                     &inventory_options,
                 ),
                 &mut skipped_paths,
-            )? {
-                // Apply refuses these classes while anything in the target
-                // has a recent write, so planning asks the same question.
-                // A walk that fails, as when a build removes a file under
-                // it, is itself a sign of activity.
-                if let Some(window) = planner_options.recent_write_keep_window
-                    && !planner_options.interrupt_active_build
-                    && !target_candidates.is_empty()
-                    && crate::inventory::target_has_recent_write(
-                        &target_candidate.path,
-                        &inventory_options.skipped_paths,
-                        now,
-                        window,
-                    )
-                    .unwrap_or(true)
-                {
-                    for candidate in &mut target_candidates {
-                        candidate.target_newest_modified = Some(now);
-                    }
-                }
-                candidates.extend(target_candidates);
-            }
+            )?
+            .unwrap_or_default();
             if let Some(groups) = or_skip_target(
                 crate::inventory::superseded_object_groups(
                     &target_candidate.path,
@@ -349,8 +331,16 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                 ),
                 &mut skipped_paths,
             )? {
-                candidates.extend(groups.into_iter().map(|group| group.candidate));
+                target_candidates.extend(groups.into_iter().map(|group| group.candidate));
             }
+            crate::inventory::note_apply_checks(
+                &mut target_candidates,
+                &target_candidate.path,
+                &inventory_options.skipped_paths,
+                planner_options,
+                now,
+            );
+            candidates.extend(target_candidates);
             continue;
         }
 
@@ -408,21 +398,13 @@ fn build_plan_from_scan_items_with_active_observation_impl(
             if or_skip_target(appended, &mut skipped_paths)?.is_none() {
                 continue;
             }
-            // A build writes into its target continuously, so the newest artifact
-            // mtime across the whole target is a race-free signal of an active
-            // build — unlike the point-in-time process scan, which can be sampled
-            // in a gap between rustc invocations or miss a build driver it does
-            // not recognize. Stamp it on every candidate so the planner can
-            // protect StaleDeps/StaleIncremental (old mtimes by definition, and
-            // otherwise reliant on the racy process scan alone) while the target
-            // is active.
-            let target_newest_modified = target_candidates
-                .iter()
-                .filter_map(|candidate| candidate.snapshot.modified)
-                .max();
-            for candidate in &mut target_candidates {
-                candidate.target_newest_modified = target_newest_modified;
-            }
+            crate::inventory::note_apply_checks(
+                &mut target_candidates,
+                &target_candidate.path,
+                &inventory_options.skipped_paths,
+                planner_options,
+                now,
+            );
             candidates.extend(target_candidates);
         } else {
             let Some(snapshot) = or_skip_target(
@@ -432,10 +414,19 @@ fn build_plan_from_scan_items_with_active_observation_impl(
             else {
                 continue;
             };
-            candidates.push(
-                PlannerCandidate::new(snapshot, ArtifactClass::WholeTarget, evidence)
-                    .with_target_context(target_context),
+            let mut whole_target =
+                [
+                    PlannerCandidate::new(snapshot, ArtifactClass::WholeTarget, evidence)
+                        .with_target_context(target_context),
+                ];
+            crate::inventory::note_apply_checks(
+                &mut whole_target,
+                &target_candidate.path,
+                &inventory_options.skipped_paths,
+                planner_options,
+                now,
             );
+            candidates.extend(whole_target);
         }
     }
 

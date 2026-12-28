@@ -32,6 +32,7 @@ impl Project {
         fs::create_dir_all(serde.join("fedcba9876543210/run"))?;
         fs::write(project.0.join("Cargo.toml"), "[package]\nname = \"app\"\n")?;
         fs::write(project.target().join(".rustc_info.json"), "{}")?;
+        common::leave_cargo_lock(&project.target().join("debug"))?;
         fs::write(project.compiled_dependency(), b"compiled dependency")?;
         fs::write(
             serde.join("fedcba9876543210/run/stdout"),

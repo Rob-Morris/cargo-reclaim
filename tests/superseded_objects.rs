@@ -40,7 +40,12 @@ impl Project {
         fs::create_dir_all(&objects)?;
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n")?;
         fs::write(root.join("target/.rustc_info.json"), "{}")?;
-        common::leave_cargo_lock(&root.join("target/debug"))?;
+        // The profile is what comes before the object directory's own path.
+        let profile = ["/deps", "/build/"]
+            .iter()
+            .find_map(|part| object_dir.split_once(part))
+            .map_or(object_dir, |(profile, _)| profile);
+        common::leave_cargo_lock(&root.join("target").join(profile))?;
         Ok(Self { root, objects })
     }
 
@@ -471,9 +476,12 @@ fn a_profile_without_a_cargo_lock_file_is_left_alone_and_gains_none() {
     let project = Project::new("no_lock", OLD_LAYOUT)
         .unwrap()
         .with_one_superseded_set();
+    // Planning does not offer a profile without a lock file, so the file goes
+    // missing after the plan is saved.
+    let document = project.saved_plan();
     fs::remove_file(project.profile().join(".cargo-lock")).unwrap();
 
-    let report = execute_persisted_plan_apply(&project.saved_plan(), SystemTime::now()).unwrap();
+    let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
 
     assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipLocked);
     assert_eq!(remaining_files(&project.objects).len(), 5);
@@ -598,6 +606,64 @@ fn per_file_policies_plan_grouped_objects_once() {
     assert!(!planned.contains(&project.object(UNIT_A, "sess001").as_path()));
     assert!(!planned.contains(&project.object(UNIT_B, "sess001").as_path()));
     assert!(planned.contains(&project.object(UNIT_B, "sess002").as_path()));
+    // Apply works through a plan in order. The group comes before the files of
+    // its directory, because deleting those first would change what the
+    // directory's sets look like and make the group stale.
+    let group = plan
+        .entries
+        .iter()
+        .position(|entry| entry.artifact_class == ArtifactClass::SupersededObjects);
+    let current_object = planned
+        .iter()
+        .position(|planned| *planned == project.object(UNIT_B, "sess002"));
+    assert!(group < current_object, "{group:?} {current_object:?}");
+}
+
+#[test]
+fn a_per_file_plan_deletes_the_group_before_the_objects_beside_it() {
+    let project = Project::new("balanced_apply", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let idle_since = SystemTime::now() - Duration::from_secs(72 * 3600);
+    for file in [
+        project.target().join(".rustc_info.json"),
+        project.profile().join(".cargo-lock"),
+        project.objects.join(LINKED_OUTPUT),
+    ] {
+        fs::File::open(file)
+            .unwrap()
+            .set_modified(idle_since)
+            .unwrap();
+    }
+    age(&project.target(), idle_since);
+    let plan = project.plan(PolicyKind::Balanced, &ActiveObservation::not_attempted());
+    let index_of = |class: ArtifactClass, path: &Path| {
+        plan.entries
+            .iter()
+            .position(|entry| entry.artifact_class == class && entry.snapshot.path == path)
+            .unwrap_or_else(|| panic!("{class:?} {} is planned", path.display()))
+    };
+    let group = index_of(ArtifactClass::SupersededObjects, &project.objects);
+    let current_object = index_of(
+        ArtifactClass::DepsOutput,
+        &project.object(UNIT_B, "sess002"),
+    );
+
+    let report = execute_persisted_plan_apply(&save(&plan), SystemTime::now()).unwrap();
+
+    assert_eq!(
+        report.entries[current_object].status,
+        ApplyEntryStatus::Deleted,
+        "{:?}",
+        report.entries[current_object]
+    );
+    assert_eq!(
+        report.entries[group].status,
+        ApplyEntryStatus::Deleted,
+        "{:?}",
+        report.entries[group]
+    );
+    assert!(!project.object(UNIT_B, "sess001").exists());
 }
 
 #[test]

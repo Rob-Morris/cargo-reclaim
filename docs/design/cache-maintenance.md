@@ -46,7 +46,9 @@ The locks are held for one entry at a time: one cache, or the superseded objects
 of one directory. A Cargo build that starts meanwhile waits on its own lock for
 that long and then proceeds; it gets in between two entries. Deleting 20,224
 superseded objects from one directory held the locks for 2.4 to 6.2 seconds on a
-busy Mac. There is no cap on the hold.
+busy Mac. The hold also grows with the size of the crate's linked outputs, which
+are read again under the lock to find the sets they name. There is no cap on the
+hold.
 
 The profile is resolved from the entry's path: the parent of an `incremental`
 ancestor that holds either lock file for a cache, and the parent of `deps/`,
@@ -61,6 +63,44 @@ revalidation and lock acquisition; it accepts only the macOS system aliases
 
 Other artifact classes retain their existing safety model. The lock is not
 permission to delete an entire target or compiled outputs.
+
+### Directory times
+
+Removing a file updates the time of the directory that held it, and creating a
+lock file updates the profile directory and is itself a new file. The
+recent-write check reads all of these as a build, so each cleanup would protect
+the target's caches from the next one for a whole keep window: an object
+cleanup in a target last built 47 hours ago kept its cache for 48 more.
+
+The walk must keep reading directory times. A session that reuses a unit hard
+links the existing object, which keeps its old time, so the directory can be the
+only sign of a real build. Apply instead undoes its own change:
+
+- Under both locks it reads the time of the directory it is about to change:
+  the object directory for superseded objects, the parent of the cache for a
+  cache. After deleting, it sets that time again. Cargo cannot write the profile
+  between the read and the restore.
+- Before it creates a missing lock file it reads the profile directory's time.
+  Once both locks are held and verified, it restores that time and gives the
+  file it created the same time. A file is known to be created here because it
+  is opened with create-new.
+
+Nothing is restored when the time could not be read, when nothing was deleted,
+or when the locks were not obtained: a busy profile whose second lock file was
+just created keeps its new time. Classes that are deleted without the lock
+leave directory times as they fall. A restore that fails is ignored, and
+Windows cannot open a directory to set its time; in both cases the target stays
+protected for longer, never less.
+
+Restoring can hide a change only where Cargo is not excluded:
+
+- A tool that writes the object directory without Cargo's lock during the hold.
+  A new file there carries its own time and is still seen; a hard link, rename
+  or removal by such a tool would be hidden.
+- A change to the profile directory's own entries between reading its time and
+  taking the locks, when a lock file is created. That is two system calls
+  apart, happens once per profile, and a Cargo build that finishes in between
+  still leaves files with new times.
 
 ## Incremental caches
 
@@ -272,4 +312,5 @@ retention-tier selection and validation, both layouts, the dropped-unit mtime
 hazard, clock regression with a referenced set, references cut by a read
 boundary, unreadable, symlinked and missing linked outputs, hard-link counting for target
 sizes, candidates and deleted bytes, unit-layout preservation at plan and apply,
-and a target that cannot be read beside one that can.
+a target that cannot be read beside one that can, and a second run over a target
+the first run cleaned.

@@ -90,6 +90,15 @@ impl Project {
     }
 
     fn plan(&self, policy: PolicyKind, observation: &ActiveObservation) -> Plan {
+        self.plan_at(policy, observation, SystemTime::now())
+    }
+
+    fn plan_at(
+        &self,
+        policy: PolicyKind,
+        observation: &ActiveObservation,
+        now: SystemTime,
+    ) -> Plan {
         let options = PlannerOptions {
             recent_write_keep_window: Some(Duration::from_secs(48 * 3600)),
             ..PlannerOptions::default()
@@ -101,7 +110,7 @@ impl Project {
             &InventoryOptions::default(),
             &options,
             observation,
-            SystemTime::now(),
+            now,
         )
         .unwrap()
     }
@@ -121,7 +130,10 @@ impl Drop for Project {
 }
 
 fn save(plan: &Plan) -> PersistedPlan {
-    let now = SystemTime::now();
+    save_at(plan, SystemTime::now())
+}
+
+fn save_at(plan: &Plan, now: SystemTime) -> PersistedPlan {
     persist_plan(
         plan,
         SavePlanOptions {
@@ -141,6 +153,19 @@ fn save(plan: &Plan) -> PersistedPlan {
         },
     )
     .unwrap()
+}
+
+/// Give every directory under `path` the time `modified`.
+fn age(path: &Path, modified: SystemTime) {
+    if path.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            age(&entry.unwrap().path(), modified);
+        }
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
 }
 
 fn superseded_entries(plan: &Plan) -> Vec<&PlanEntry> {
@@ -256,22 +281,11 @@ fn apply_removes_exactly_the_superseded_set_in_both_layouts() {
     }
 }
 
-// Removing objects updates directory times, which the cache's recent-write check
-// would read as a build. One apply must still reclaim both from an idle target,
-// so a target's cache comes before its object groups.
+// Removing objects writes directory times, which the cache's recent-write check
+// reads as a build unless they are put back. One apply must reclaim both from
+// an idle target either way, so a target's cache comes before its object groups.
 #[test]
 fn one_apply_reclaims_an_idle_cache_and_the_superseded_objects_beside_it() {
-    fn age(path: &Path, modified: SystemTime) {
-        if path.is_dir() {
-            for entry in fs::read_dir(path).unwrap() {
-                age(&entry.unwrap().path(), modified);
-            }
-            fs::File::open(path)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-        }
-    }
     for layout in [OLD_LAYOUT, UNIT_LAYOUT] {
         let project = Project::new("idle_cache", layout)
             .unwrap()
@@ -301,6 +315,74 @@ fn one_apply_reclaims_an_idle_cache_and_the_superseded_objects_beside_it() {
             .map(|entry| PathBuf::from(&entry.path))
             .collect::<Vec<_>>();
         assert_eq!(deleted, [cache, project.objects.clone()], "{layout}");
+    }
+}
+
+// Removing objects and creating the second lock file both write directories.
+// Left as they fall, those times read as a build, and the cache beside the
+// objects stays protected for a whole keep window after the cleanup.
+#[test]
+fn cleaning_a_target_does_not_protect_its_cache_from_the_next_run() {
+    const HOUR: Duration = Duration::from_secs(3600);
+    for layout in [OLD_LAYOUT, UNIT_LAYOUT] {
+        let project = Project::new("two_runs", layout)
+            .unwrap()
+            .with_one_superseded_set();
+        let cache = project.profile().join("incremental");
+        fs::create_dir_all(cache.join("session")).unwrap();
+        fs::write(cache.join("session/dep-graph.bin"), b"cache").unwrap();
+        // Last built 47 hours ago: one hour inside the 48 hour keep window.
+        let first_run = SystemTime::now();
+        let built = first_run - 47 * HOUR;
+        for file in [
+            project.target().join(".rustc_info.json"),
+            project.profile().join(".cargo-lock"),
+            project.objects.join(LINKED_OUTPUT),
+            cache.join("session/dep-graph.bin"),
+        ] {
+            fs::File::open(file).unwrap().set_modified(built).unwrap();
+        }
+        age(&project.target(), built);
+        let idle = ActiveObservation::not_attempted();
+        let status_of = |report: &cargo_reclaim::ApplyReport, path: &Path| {
+            report
+                .entries
+                .iter()
+                .find(|entry| Path::new(&entry.path) == path)
+                .map(|entry| entry.status)
+        };
+
+        let first = save_at(
+            &project.plan_at(PolicyKind::Conservative, &idle, first_run),
+            first_run,
+        );
+        let first = execute_persisted_plan_apply(&first, first_run).unwrap();
+
+        assert_eq!(
+            status_of(&first, &project.objects),
+            Some(ApplyEntryStatus::Deleted),
+            "{layout}"
+        );
+        assert_ne!(
+            status_of(&first, &cache),
+            Some(ApplyEntryStatus::Deleted),
+            "{layout}"
+        );
+        assert!(project.profile().join(".cargo-build-lock").is_file());
+
+        let second_run = first_run + 2 * HOUR;
+        let second = save_at(
+            &project.plan_at(PolicyKind::Conservative, &idle, second_run),
+            second_run,
+        );
+        let second = execute_persisted_plan_apply(&second, second_run).unwrap();
+
+        assert_eq!(
+            status_of(&second, &cache),
+            Some(ApplyEntryStatus::Deleted),
+            "{layout}: {:?}",
+            second.entries
+        );
     }
 }
 

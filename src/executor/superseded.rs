@@ -6,6 +6,7 @@ use crate::persistence::PersistedPlanEntry;
 use crate::superseded_objects::{self, SupersededObjects};
 
 use super::cargo_lock::CargoCacheLock;
+use super::directory_time::DirectoryTime;
 use super::report::{ApplyEntryResult, ApplyEntryStatus};
 
 pub(super) const ARTIFACT_CLASS: &str = "superseded_objects";
@@ -69,7 +70,7 @@ pub(super) fn delete_under_cargo_lock(entry: &PersistedPlanEntry) -> ApplyEntryR
 fn delete_locked(
     entry: &PersistedPlanEntry,
     directory: &Path,
-    _lock: &CargoCacheLock,
+    lock: &CargoCacheLock,
 ) -> ApplyEntryResult {
     let result = |status, reason: String| {
         ApplyEntryResult::new(
@@ -84,8 +85,18 @@ fn delete_locked(
         Ok(superseded) => superseded,
         Err(reason) => return result(ApplyEntryStatus::SkipStalePlan, reason),
     };
+    // Removing an object writes the directory.
+    let directory_time = DirectoryTime::read(directory);
+    let restore_directory_time = |removed: usize| {
+        if removed > 0
+            && let Some(directory_time) = &directory_time
+        {
+            directory_time.restore(lock);
+        }
+    };
     for (removed, name) in superseded.file_names.iter().enumerate() {
         if let Err(error) = fs::remove_file(directory.join(name)) {
+            restore_directory_time(removed);
             return result(
                 ApplyEntryStatus::DeleteFailed,
                 format!(
@@ -95,6 +106,7 @@ fn delete_locked(
             );
         }
     }
+    restore_directory_time(superseded.file_names.len());
     let mut deleted = result(
         ApplyEntryStatus::Deleted,
         format!("deleted {} superseded objects", superseded.file_names.len()),

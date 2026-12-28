@@ -3,6 +3,8 @@ use std::path::Path;
 
 use fs2::FileExt;
 
+use super::directory_time::DirectoryTime;
+
 /// Cargo's build locks in a profile directory. Cargo 1.95 holds `.cargo-lock`
 /// exclusively for a whole build. Cargo 1.97 and later hold it shared and take
 /// `.cargo-build-lock` exclusively, and with a separate `build.build-dir` the
@@ -23,6 +25,10 @@ impl CargoCacheLock {
     /// Cargo as far as can be shown, so nothing is created or deleted there.
     /// When either exists the other is created: locking only the files that
     /// exist would leave a stray old `.cargo-lock` racing a newer Cargo.
+    ///
+    /// A created lock file is a write to the profile directory, which reads as
+    /// a build. Once both locks are held the profile gets its earlier time
+    /// back and the new file is given the same time.
     pub(super) fn acquire(profile: &Path) -> Result<Self, String> {
         crate::path_safety::require_real_directories(profile)?;
         if !has_lock_file(profile) {
@@ -47,9 +53,14 @@ impl CargoCacheLock {
         }
         // Dropping the guard on any failure below releases what was taken.
         let mut guard = Self { files: Vec::new() };
+        let profile_time = DirectoryTime::read(profile);
+        let mut created_files = Vec::new();
         for name in LOCK_FILES {
-            let file = open_lock_file(&profile.join(name))
+            let (file, created) = open_or_create_lock_file(&profile.join(name))
                 .map_err(|error| format!("cannot open Cargo lock {name}: {error}"))?;
+            if created {
+                created_files.push(guard.files.len());
+            }
             FileExt::try_lock_exclusive(&file).map_err(|error| {
                 if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
                     format!(
@@ -65,13 +76,42 @@ impl CargoCacheLock {
         for (file, name) in guard.files.iter().zip(LOCK_FILES) {
             verify_lock_identity(file, &profile.join(name))?;
         }
+        if let Some(profile_time) = profile_time.filter(|_| !created_files.is_empty()) {
+            for index in created_files {
+                // Failing leaves the file looking new, which only protects.
+                let _ = guard.files[index].set_modified(profile_time.modified());
+            }
+            profile_time.restore(&guard);
+        }
         Ok(guard)
     }
 }
 
+/// Open a lock file, creating it when it is missing. The second value says
+/// whether this call created it, decided by the filesystem and not by a check
+/// made beforehand.
+fn open_or_create_lock_file(path: &Path) -> std::io::Result<(File, bool)> {
+    use std::io::ErrorKind;
+    let existing = || lock_file_options().open(path).map(|file| (file, false));
+    match existing() {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        opened => return opened,
+    }
+    match lock_file_options().create_new(true).open(path) {
+        // Another process created it in between: open that one.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => existing(),
+        created => created.map(|file| (file, true)),
+    }
+}
+
+#[cfg(test)]
 fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    open_or_create_lock_file(path).map(|(file, _)| file)
+}
+
+fn lock_file_options() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options.read(true).write(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -79,7 +119,7 @@ fn open_lock_file(path: &Path) -> std::io::Result<File> {
         // This pins the lock path to our open handle on Windows.
         options.share_mode(0x0000_0001 | 0x0000_0002);
     }
-    options.open(path)
+    options
 }
 
 impl Drop for CargoCacheLock {
@@ -222,6 +262,64 @@ mod tests {
             }
             drop(guard);
         }
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        fs::symlink_metadata(path).unwrap().modified().unwrap()
+    }
+
+    // Creating the second lock file writes the profile directory. Left alone,
+    // the new time and the new file both read as a build.
+    #[cfg(unix)]
+    #[test]
+    fn a_created_lock_file_leaves_the_profile_looking_as_old_as_it_was() {
+        let built = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        for present in LOCK_FILES {
+            let fixture = Fixture::profile("times", &[present]);
+            let profile = fixture.path();
+            let existing = profile.join(present);
+            let existing_time = built + std::time::Duration::from_secs(5);
+            fs::File::open(&existing)
+                .unwrap()
+                .set_modified(existing_time)
+                .unwrap();
+            fs::File::open(&profile)
+                .unwrap()
+                .set_modified(built)
+                .unwrap();
+
+            drop(CargoCacheLock::acquire(&profile).unwrap());
+
+            assert_eq!(modified(&profile), built, "profile, with {present}");
+            assert_eq!(modified(&existing), existing_time, "{present}");
+            for name in LOCK_FILES {
+                if name != present {
+                    assert_eq!(modified(&profile.join(name)), built, "created {name}");
+                }
+            }
+        }
+    }
+
+    // Without the locks nothing shows that the change is ours alone, so a
+    // refused profile keeps the time the new lock file gave it.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_profile_does_not_get_its_earlier_time_back() {
+        let built = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let fixture = Fixture::profile("times_refused", &[".cargo-lock"]);
+        let profile = fixture.path();
+        let build = fixture.hold(".cargo-lock");
+        fs::File::open(&profile)
+            .unwrap()
+            .set_modified(built)
+            .unwrap();
+
+        let refused = CargoCacheLock::acquire(&profile);
+
+        assert!(refused.is_err_and(|reason| reason.contains("busy")));
+        assert!(profile.join(".cargo-build-lock").is_file());
+        assert!(modified(&profile) > built);
+        drop(build);
     }
 
     // Each Cargo version's exclusive lock, on its own, must refuse the profile:

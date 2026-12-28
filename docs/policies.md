@@ -123,6 +123,10 @@ If only one of them exists, apply creates the other, so a leftover `.cargo-lock`
 It revalidates and deletes while it holds both, then releases them. A build that starts meanwhile waits for that moment.
 A profile whose lock is busy or cannot be verified is reported as `skip_locked`.
 So is a profile with neither file: nothing shows that Cargo locks it, so apply deletes nothing there and creates no lock file.
+
+Deleting under the lock, and creating a lock file, both change the modification time of a directory, which the recent-write signal reads as a build.
+While apply holds both locks it puts those directory times back, and gives a lock file it created the time the profile had before. A cleanup therefore does not protect the same target's caches from the next run.
+If a time cannot be put back, as on Windows, the target only stays protected for longer.
 Planning and validation never create or take a lock.
 
 `superseded_objects` is exempt from the two activity signals above.

@@ -377,6 +377,13 @@ fn conservative_plans_every_class_the_policy_may_delete() -> Result<(), Box<dyn 
     fs::write(object("sess002"), b"new")?;
     File::open(object("sess001"))?.set_modified(SystemTime::now() - 80 * HOUR)?;
     File::open(object("sess002"))?.set_modified(SystemTime::now() - 79 * HOUR)?;
+    // The library the second session linked. An rlib names its members.
+    let library = deps.join("libapp-0123456789abcdef.rlib");
+    fs::write(
+        &library,
+        object("sess002").file_name().unwrap().as_encoded_bytes(),
+    )?;
+    File::open(&library)?.set_modified(SystemTime::now() - 79 * HOUR)?;
     File::open(&deps)?.set_modified(SystemTime::now() - 72 * HOUR)?;
     let options = PlannerOptions {
         recent_write_keep_window: Some(48 * HOUR),

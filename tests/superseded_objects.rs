@@ -19,6 +19,7 @@ const STEM: &str = "app-0123456789abcdef";
 const UNIT_A: &str = "05f7wqr8ve387sbhs8fweuy8t";
 const UNIT_B: &str = "0ahl607vmwrojtll2x0zqg6p3";
 const UNIT_C: &str = "0b6oduiiiw0pdwvlwzlngal3a";
+const LINKED_OUTPUT: &str = "libapp-0123456789abcdef.rlib";
 const OLD_LAYOUT: &str = "debug/deps";
 const UNIT_LAYOUT: &str = "debug/build/app/0123456789abcdef/out";
 
@@ -70,12 +71,21 @@ impl Project {
         fs::hard_link(self.object(unit, earlier), self.object(unit, session)).unwrap();
     }
 
-    /// Two sessions: the second recompiled UNIT_B (30 bytes) and reused UNIT_A.
+    /// The crate's library, linked from `session`. An rlib names its members.
+    fn link(&self, session: &str) {
+        let members =
+            format!("{STEM}.{UNIT_A}.{session}.rcgu.o/\n{STEM}.{UNIT_B}.{session}.rcgu.o/\n");
+        fs::write(self.objects.join(LINKED_OUTPUT), members).unwrap();
+    }
+
+    /// Two sessions: the second recompiled UNIT_B (30 bytes), reused UNIT_A
+    /// and linked the library.
     fn with_one_superseded_set(self) -> Self {
         self.compile(UNIT_A, "sess001", 10, 100);
         self.compile(UNIT_B, "sess001", 20, 100);
         self.reuse(UNIT_A, "sess001", "sess002");
         self.compile(UNIT_B, "sess002", 30, 200);
+        self.link("sess002");
         self
     }
 
@@ -140,7 +150,8 @@ fn superseded_entries(plan: &Plan) -> Vec<&PlanEntry> {
         .collect()
 }
 
-fn remaining_objects(directory: &Path) -> Vec<String> {
+/// Every file left in an object directory, the linked library included.
+fn remaining_files(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -213,13 +224,8 @@ fn apply_removes_exactly_the_superseded_set_in_both_layouts() {
         let project = Project::new("apply", layout)
             .unwrap()
             .with_one_superseded_set();
-        let bystanders = [
-            "tokio-0123456789abcdef.tokio.4b2e2af2ff08d7dc-cgu.08.rcgu.o",
-            "libapp-0123456789abcdef.rlib",
-        ];
-        for bystander in bystanders {
-            fs::write(project.objects.join(bystander), b"keep").unwrap();
-        }
+        let bystander = "tokio-0123456789abcdef.tokio.4b2e2af2ff08d7dc-cgu.08.rcgu.o";
+        fs::write(project.objects.join(bystander), b"keep").unwrap();
         let document = project.saved_plan();
 
         let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
@@ -241,10 +247,10 @@ fn apply_removes_exactly_the_superseded_set_in_both_layouts() {
         ]
         .into_iter()
         .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
-        .chain(bystanders.map(str::to_owned))
+        .chain([bystander.to_owned(), LINKED_OUTPUT.to_owned()])
         .collect::<Vec<_>>();
         expected.sort();
-        assert_eq!(remaining_objects(&project.objects), expected, "{layout}");
+        assert_eq!(remaining_files(&project.objects), expected, "{layout}");
         // Either lock file identifies the profile, and apply then takes both.
         assert!(project.profile().join(".cargo-build-lock").is_file());
     }
@@ -273,8 +279,12 @@ fn one_apply_reclaims_an_idle_cache_and_the_superseded_objects_beside_it() {
         let cache = project.profile().join("incremental");
         fs::create_dir_all(cache.join("session")).unwrap();
         let idle_since = SystemTime::now() - Duration::from_secs(72 * 3600);
-        for file in [".rustc_info.json", "debug/.cargo-lock"] {
-            fs::File::open(project.target().join(file))
+        for file in [
+            project.target().join(".rustc_info.json"),
+            project.profile().join(".cargo-lock"),
+            project.objects.join(LINKED_OUTPUT),
+        ] {
+            fs::File::open(file)
                 .unwrap()
                 .set_modified(idle_since)
                 .unwrap();
@@ -306,6 +316,7 @@ fn apply_keeps_a_current_set_that_dropped_its_newest_unit() {
     // newest object (200) is older than the previous session's (300).
     project.reuse(UNIT_A, "sess002", "sess003");
     project.reuse(UNIT_B, "sess002", "sess003");
+    project.link("sess003");
 
     execute_persisted_plan_apply(&project.saved_plan(), SystemTime::now()).unwrap();
 
@@ -363,7 +374,7 @@ fn a_build_holding_only_the_build_lock_is_skipped_until_it_finishes() {
 
         assert_eq!(blocked.entries[0].status, ApplyEntryStatus::SkipLocked);
         assert!(blocked.entries[0].reason.contains("busy"), "{layout}");
-        assert_eq!(remaining_objects(&project.objects).len(), 4, "{layout}");
+        assert_eq!(remaining_files(&project.objects).len(), 5, "{layout}");
 
         FileExt::unlock(&build_lock).unwrap();
         let released = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
@@ -383,7 +394,7 @@ fn a_profile_without_a_cargo_lock_file_is_left_alone_and_gains_none() {
     let report = execute_persisted_plan_apply(&project.saved_plan(), SystemTime::now()).unwrap();
 
     assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipLocked);
-    assert_eq!(remaining_objects(&project.objects).len(), 4);
+    assert_eq!(remaining_files(&project.objects).len(), 5);
     assert!(!project.profile().join(".cargo-lock").exists());
     assert!(!project.profile().join(".cargo-build-lock").exists());
 }
@@ -413,7 +424,7 @@ fn an_entry_not_planned_for_deletion_leaves_the_object_directory_untouched() {
             ApplyEntryStatus::NotPlannedForDeletion,
             "{action}"
         );
-        assert_eq!(remaining_objects(&project.objects).len(), 4, "{action}");
+        assert_eq!(remaining_files(&project.objects).len(), 5, "{action}");
         assert!(!project.profile().join(".cargo-build-lock").exists());
     }
 }
@@ -426,11 +437,35 @@ fn a_build_after_planning_makes_the_plan_stale_and_deletes_nothing() {
     let document = project.saved_plan();
     project.reuse(UNIT_A, "sess002", "sess003");
     project.compile(UNIT_B, "sess003", 50, 300);
+    project.link("sess003");
 
     let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
 
     assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
-    assert_eq!(remaining_objects(&project.objects).len(), 6);
+    assert_eq!(remaining_files(&project.objects).len(), 7);
+}
+
+// A link that fails after planning removes the library and leaves the new set.
+// Nothing beside the objects then shows which set is in use.
+#[test]
+fn a_failed_link_after_planning_makes_the_plan_stale_and_the_next_plan_empty() {
+    let project = Project::new("failed_link", OLD_LAYOUT)
+        .unwrap()
+        .with_one_superseded_set();
+    let document = project.saved_plan();
+    project.reuse(UNIT_A, "sess002", "sess003");
+    project.compile(UNIT_B, "sess003", 50, 300);
+    fs::remove_file(project.objects.join(LINKED_OUTPUT)).unwrap();
+
+    let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
+    let replanned = project.plan(
+        PolicyKind::Conservative,
+        &ActiveObservation::not_attempted(),
+    );
+
+    assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
+    assert_eq!(remaining_files(&project.objects).len(), 6);
+    assert!(superseded_entries(&replanned).is_empty());
 }
 
 #[test]
@@ -443,7 +478,7 @@ fn validation_reports_the_group_without_locking_or_deleting() {
     let report = validate_persisted_plan_for_apply(&document, SystemTime::now()).unwrap();
 
     assert_eq!(report.entries[0].status, ApplyEntryStatus::WouldDelete);
-    assert_eq!(remaining_objects(&project.objects).len(), 4);
+    assert_eq!(remaining_files(&project.objects).len(), 5);
     assert!(!project.profile().join(".cargo-build-lock").exists());
 }
 
@@ -461,7 +496,7 @@ fn a_redirected_object_directory_is_never_followed() {
     let report = execute_persisted_plan_apply(&document, SystemTime::now()).unwrap();
 
     assert_eq!(report.entries[0].status, ApplyEntryStatus::SkipStalePlan);
-    assert_eq!(remaining_objects(&moved).len(), 4);
+    assert_eq!(remaining_files(&moved).len(), 5);
 }
 
 #[test]
@@ -542,7 +577,7 @@ fn a_deletion_that_fails_is_reported_as_failed_with_its_progress() {
         .unwrap()
         .with_one_superseded_set();
     let document = project.saved_plan();
-    let before = remaining_objects(&project.objects);
+    let before = remaining_files(&project.objects);
     let set_mode =
         |mode| fs::set_permissions(&project.objects, fs::Permissions::from_mode(mode)).unwrap();
     set_mode(0o555);
@@ -563,5 +598,5 @@ fn a_deletion_that_fails_is_reported_as_failed_with_its_progress() {
     assert_eq!(entry.deleted_bytes, None);
     assert_eq!(report.totals.failed_count, 1);
     assert_eq!(report.totals.applied_count, 0);
-    assert_eq!(remaining_objects(&project.objects), before);
+    assert_eq!(remaining_files(&project.objects), before);
 }

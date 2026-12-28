@@ -19,6 +19,8 @@ use cargo_reclaim::{
 
 const SUPERSEDED: &str = "app-0123456789abcdef.05f7wqr8ve387sbhs8fweuy8t.sess001.rcgu.o";
 const CURRENT: &str = "app-0123456789abcdef.05f7wqr8ve387sbhs8fweuy8t.sess002.rcgu.o";
+/// The crate's library, which names the members it was linked from.
+const LINKED_OUTPUT: &str = "libapp-0123456789abcdef.rlib";
 
 struct Temp(PathBuf);
 
@@ -35,8 +37,8 @@ impl Temp {
         Ok(Self(path))
     }
 
-    /// A project with an incremental cache and one superseded object set, in a
-    /// profile Cargo has built.
+    /// A project with an incremental cache, one superseded object set and the
+    /// library linked from the current set, in a profile Cargo has built.
     fn project(&self, name: &str) -> Result<PathBuf, Box<dyn Error>> {
         let project = self.0.join(name);
         let profile = project.join("target/debug");
@@ -47,6 +49,7 @@ impl Temp {
         fs::write(profile.join("incremental/session/cache"), b"cache")?;
         fs::write(profile.join("deps").join(SUPERSEDED), b"old")?;
         fs::write(profile.join("deps").join(CURRENT), b"new")?;
+        fs::write(profile.join("deps").join(LINKED_OUTPUT), CURRENT)?;
         let earlier = SystemTime::now() - Duration::from_secs(3600);
         fs::File::options()
             .write(true)

@@ -138,6 +138,17 @@ nothing is reported for that crate. A symlink is not followed, so what it names
 is unknown. A directory with a linked output's name, such as a `.dSYM` bundle,
 is not a linked output and is ignored.
 
+Nothing is reported either for a crate with no linked output beside its
+objects. A link that fails removes `deps/<crate>-<hash>` after the session has
+written its set, and leaves the hard link Cargo made of the earlier program at
+`<profile>/<name>`. That program still names the earlier set, which rule 1 no
+longer covers and which nothing in `deps/` names. The next link that succeeds
+puts an output back and releases the sets. A linked output is the crate's stem,
+with or without a `lib` prefix, alone or with one extension; dep-info (`.d`),
+metadata (`.rmeta`), a lone object (`.o`) and a debug package (`.dwp`) are not,
+because they can be present without a link having succeeded. On the measured
+projects this rule held back 0 bytes of 80.6 GiB of superseded sets.
+
 ### Why the activity protections do not apply
 
 The planner's process check and target-wide recent-write window, and the
@@ -149,8 +160,8 @@ three grounds:
 
 - No later compile, link or fingerprint check reads an earlier session's set.
   rustc links only the set it just wrote, and Cargo does not track these files.
-- The keep rule preserves everything a debugger can still resolve for a binary
-  left where Cargo linked it. A binary's debug map points at its own crate's
+- The keep rule preserves everything a debugger or a panic backtrace can still
+  resolve for a binary left where Cargo linked it. A binary's debug map points at its own crate's
   loose objects, which are kept because the binary beside them names them, and
   at members of library rlibs, never at a library's loose objects. An older
   binary that was not relinked after a library changed has already lost that
@@ -259,6 +270,6 @@ Tests also cover stale-plan changes, profile/target isolation, read-only
 validation, normalized descendant skips, conservative output preservation,
 retention-tier selection and validation, both layouts, the dropped-unit mtime
 hazard, clock regression with a referenced set, references cut by a read
-boundary, unreadable and symlinked linked outputs, hard-link counting for target
+boundary, unreadable, symlinked and missing linked outputs, hard-link counting for target
 sizes, candidates and deleted bytes, unit-layout preservation at plan and apply,
 and a target that cannot be read beside one that can.

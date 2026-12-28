@@ -7,9 +7,10 @@
 //! compiled, not when the set was written.
 //!
 //! Nothing Cargo or rustc does later reads an earlier set: a session links only
-//! the set it wrote, and fingerprints do not track these files. The one consumer
-//! is a debugger, which follows the paths recorded in a linked binary. A set is
-//! therefore kept when any of these hold, and is superseded otherwise:
+//! the set it wrote, and fingerprints do not track these files. The consumers
+//! are a debugger and a panic backtrace, which follow the paths recorded in a
+//! linked binary to find file and line. A set is therefore kept when any of
+//! these hold, and is superseded otherwise:
 //!
 //! - it holds the most recently compiled object, so it belongs to the latest
 //!   session that compiled anything (or ties with it);
@@ -19,6 +20,11 @@
 //!
 //! The last rule covers a later session that reused every unit and dropped the
 //! newest one: its newest mtime is older than a superseded set's.
+//!
+//! A crate with no linked output beside its objects has nothing superseded. A
+//! link that fails removes the output after the session wrote its set, while a
+//! copy of the earlier binary, such as `target/debug/<name>`, still names the
+//! earlier one. The next link that succeeds puts an output back.
 
 /// Distinguishes this group fingerprint from the per-path fingerprints of other
 /// artifact classes, which describe a path that is deleted whole.
@@ -169,8 +175,10 @@ mod unix {
             return Vec::new();
         }
 
-        let Ok(referenced) = referenced_sessions(directory, stem, other_names, &undecided) else {
-            // An unreadable output cannot show which sets it still names.
+        let Ok(Some(referenced)) = referenced_sessions(directory, stem, other_names, &undecided)
+        else {
+            // An output that is missing or unreadable cannot show which sets
+            // are still named.
             return Vec::new();
         };
         for session in referenced {
@@ -190,35 +198,63 @@ mod unix {
         });
     }
 
-    /// Sessions named by a linked output of `stem`. An rlib or static library
-    /// names its members and a binary's debug map names each object it was
-    /// linked from, in both cases by file name, so no object format is parsed.
+    /// Sessions named by the linked outputs of `stem`, or `None` when it has no
+    /// linked output here. An rlib or static library names its members and a
+    /// binary's debug map names each object it was linked from, in both cases
+    /// by file name, so no object format is parsed.
     fn referenced_sessions(
         directory: &Path,
         stem: &str,
         other_names: &[String],
         candidates: &Sets<ObjectFile>,
-    ) -> io::Result<HashSet<String>> {
+    ) -> io::Result<Option<HashSet<String>>> {
         let mut referenced = HashSet::new();
+        let mut has_linked_output = false;
         for name in other_names {
-            if referenced.len() == candidates.len() {
-                break;
+            if !is_linked_output_of(stem, name) {
+                continue;
             }
-            if is_linked_output_of(stem, name) {
-                find_object_references(&directory.join(name), candidates, &mut referenced)?;
+            let path = directory.join(name);
+            let file_type = fs::symlink_metadata(&path)?.file_type();
+            // A directory such as a `.dSYM` bundle is not a linked output.
+            if file_type.is_dir() {
+                continue;
+            }
+            // A link may stand for the linked output, and its target is not
+            // read, so what it names is unknown. That is reported as an
+            // unreadable output.
+            if !file_type.is_file() {
+                return Err(io::Error::other(format!(
+                    "{} is not a regular file",
+                    path.display()
+                )));
+            }
+            has_linked_output = true;
+            if referenced.len() < candidates.len() {
+                find_object_references(&path, candidates, &mut referenced)?;
             }
         }
-        Ok(referenced)
+        Ok(has_linked_output.then_some(referenced))
     }
 
+    /// An executable (`<stem>`, `<stem>.exe`, `<stem>.wasm`) or a library
+    /// (`lib<stem>.rlib`, `.a`, `.so`, `.dylib`): the stem alone or with one
+    /// extension. Dep-info, metadata, a lone object and a debug package are
+    /// written beside them without a link having succeeded, and names with
+    /// more parts are objects and diagnostics.
     fn is_linked_output_of(stem: &str, name: &str) -> bool {
-        let suffix = name
+        let Some(suffix) = name
             .strip_prefix(stem)
-            .or_else(|| name.strip_prefix("lib")?.strip_prefix(stem));
-        // Dep-info and metadata never name object files, and metadata can be large.
-        suffix.is_some_and(|suffix| {
-            (suffix.is_empty() || suffix.starts_with('.')) && suffix != ".d" && suffix != ".rmeta"
-        })
+            .or_else(|| name.strip_prefix("lib")?.strip_prefix(stem))
+        else {
+            return false;
+        };
+        match suffix.strip_prefix('.') {
+            None => suffix.is_empty(),
+            Some(extension) => {
+                !extension.contains('.') && !["d", "rmeta", "o", "dwp"].contains(&extension)
+            }
+        }
     }
 
     fn find_object_references(
@@ -232,19 +268,6 @@ mod unix {
         // straddles a chunk boundary.
         const CARRY: usize = 1 + SESSION + SUFFIX.len() - 1;
 
-        let file_type = fs::symlink_metadata(path)?.file_type();
-        // A directory such as a `.dSYM` bundle is not a linked output.
-        if file_type.is_dir() {
-            return Ok(());
-        }
-        // A link may stand for the linked output, and its target is not read, so
-        // what it names is unknown. That is reported as an unreadable output.
-        if !file_type.is_file() {
-            return Err(io::Error::other(format!(
-                "{} is not a regular file",
-                path.display()
-            )));
-        }
         let finder = memchr::memmem::Finder::new(SUFFIX);
         let mut file = fs::File::open(path)?;
         let mut buffer = vec![0_u8; 1 << 20];
@@ -384,6 +407,16 @@ mod unix_tests {
             fs::hard_link(self.object(unit, earlier), self.object(unit, session)).unwrap();
         }
 
+        /// The crate's binary, linked from `session`: its debug map names that
+        /// set, as a Mach-O binary's does.
+        fn link(&self, session: &str) {
+            let debug_map = format!(
+                "\0OSO /target/debug/deps/{}\0",
+                file_name(&self.object(UNIT_A, session))
+            );
+            fs::write(self.0.join(STEM), debug_map).unwrap();
+        }
+
         fn superseded(&self) -> SupersededObjects {
             inspect(&self.0).unwrap()
         }
@@ -423,6 +456,7 @@ mod unix_tests {
         fixture.compile(UNIT_B, "sess001", 20, 100);
         fixture.reuse(UNIT_A, "sess001", "sess002");
         fixture.compile(UNIT_B, "sess002", 30, 200);
+        fixture.link("sess002");
 
         let superseded = fixture.superseded();
 
@@ -440,6 +474,7 @@ mod unix_tests {
         fixture.compile(UNIT_A, "sess001", 20, 100);
         fixture.compile(UNIT_A, "sess002", 30, 200);
         fs::hard_link(fixture.object(UNIT_A, "sess001"), fixture.0.join("cache.o")).unwrap();
+        fixture.link("sess002");
 
         let superseded = fixture.superseded();
 
@@ -463,6 +498,7 @@ mod unix_tests {
         fixture.compile(UNIT_C, "sess002", 40, 300);
         fixture.reuse(UNIT_A, "sess002", "sess003");
         fixture.reuse(UNIT_B, "sess002", "sess003");
+        fixture.link("sess003");
 
         let superseded = fixture.superseded();
 
@@ -480,16 +516,75 @@ mod unix_tests {
         fixture.compile(UNIT_A, "sess002", 10, 200);
         // The clock stepped back before the session the binary was linked from.
         fixture.compile(UNIT_A, "sess003", 10, 150);
-        let debug_map = format!(
-            "\0OSO /target/debug/deps/{}\0",
-            file_name(&fixture.object(UNIT_A, "sess003"))
-        );
-        fs::write(fixture.0.join(STEM), debug_map).unwrap();
+        fixture.link("sess003");
 
         assert_eq!(
             fixture.superseded().file_names,
             names(&fixture, &[(UNIT_A, "sess001")])
         );
+    }
+
+    // A link that fails removes the crate's output from this directory after
+    // the session has written its set. A copy of the earlier binary elsewhere,
+    // such as `target/debug/app`, still names the earlier set, and nothing
+    // here shows that.
+    #[test]
+    fn a_crate_with_no_linked_output_beside_its_objects_has_nothing_superseded() {
+        let fixture = Fixture::new("failed_link");
+        fixture.compile(UNIT_A, "sess001", 10, 100);
+        fixture.compile(UNIT_A, "sess002", 10, 200);
+
+        assert!(fixture.superseded().file_names.is_empty());
+
+        fixture.link("sess002");
+        assert_eq!(
+            fixture.superseded().file_names,
+            names(&fixture, &[(UNIT_A, "sess001")])
+        );
+    }
+
+    #[test]
+    fn files_that_are_not_linked_outputs_do_not_release_a_set() {
+        let fixture = Fixture::new("not_linked_outputs");
+        fixture.compile(UNIT_A, "sess001", 10, 100);
+        fixture.compile(UNIT_A, "sess002", 10, 200);
+        for name in [
+            format!("{STEM}.d"),
+            format!("lib{STEM}.rmeta"),
+            format!("{STEM}.o"),
+            format!("{STEM}.dwp"),
+            format!("{STEM}.{UNIT_A}.sess002.rcgu.dwo"),
+            format!("{STEM}.long-type-1234567890.txt"),
+            format!("{STEM}extra"),
+        ] {
+            fs::write(fixture.0.join(name), b"not linked").unwrap();
+        }
+        fs::create_dir(fixture.0.join(format!("{STEM}.dSYM"))).unwrap();
+
+        assert!(fixture.superseded().file_names.is_empty());
+    }
+
+    #[test]
+    fn a_library_or_executable_with_an_extension_is_a_linked_output() {
+        for output in [
+            format!("lib{STEM}.rlib"),
+            format!("lib{STEM}.dylib"),
+            format!("lib{STEM}.so"),
+            format!("lib{STEM}.a"),
+            format!("{STEM}.wasm"),
+            format!("{STEM}.exe"),
+        ] {
+            let fixture = Fixture::new("linked_outputs");
+            fixture.compile(UNIT_A, "sess001", 10, 100);
+            fixture.compile(UNIT_A, "sess002", 10, 200);
+            fs::write(fixture.0.join(&output), b"names no set").unwrap();
+
+            assert_eq!(
+                fixture.superseded().file_names,
+                names(&fixture, &[(UNIT_A, "sess001")]),
+                "{output}"
+            );
+        }
     }
 
     /// Three sets where only the oldest-looking one is unreferenced, plus the
@@ -540,6 +635,7 @@ mod unix_tests {
     fn a_directory_named_like_a_linked_output_is_ignored() {
         let fixture = Fixture::new("dsym");
         two_older_sets_one_named(&fixture);
+        fixture.link("sess003");
         fs::create_dir(fixture.0.join(format!("{STEM}.dSYM"))).unwrap();
 
         assert_eq!(
@@ -599,16 +695,13 @@ mod unix_tests {
         fixture.compile(UNIT_A, "sess001", 10, 100);
         fixture.reuse(UNIT_A, "sess001", "sess002");
         fixture.compile(UNIT_A, "sess003", 10, 300);
-        let named = format!(
-            "\0OSO /target/debug/deps/{}\0",
-            file_name(&fixture.object(UNIT_A, "sess002"))
-        );
+        fixture.link("sess003");
         assert_eq!(
             fixture.superseded().file_names,
             names(&fixture, &[(UNIT_A, "sess001"), (UNIT_A, "sess002")])
         );
 
-        fs::write(fixture.0.join(STEM), named).unwrap();
+        fixture.link("sess002");
 
         assert!(fixture.superseded().file_names.is_empty());
     }
@@ -639,6 +732,7 @@ mod unix_tests {
         let fixture = Fixture::new("others");
         fixture.compile(UNIT_A, "sess001", 10, 100);
         fixture.compile(UNIT_A, "sess002", 10, 200);
+        fixture.link("sess002");
         let bystanders = [
             "tokio-0123456789abcdef.tokio.4b2e2af2ff08d7dc-cgu.08.rcgu.o",
             "other-fedcba9876543210.05f7wqr8ve387sbhs8fweuy8t.sess001.rcgu.o",
@@ -660,11 +754,13 @@ mod unix_tests {
         let fixture = Fixture::new("fingerprint");
         fixture.compile(UNIT_A, "sess001", 10, 100);
         fixture.compile(UNIT_A, "sess002", 10, 200);
+        fixture.link("sess002");
         let before = fixture.superseded();
         assert_eq!(before, fixture.superseded());
         assert!(before.fingerprint.starts_with(FINGERPRINT_PREFIX));
 
         fixture.compile(UNIT_A, "sess003", 10, 300);
+        fixture.link("sess003");
 
         let after = fixture.superseded();
         assert_eq!(after.file_names.len(), 2);
@@ -678,6 +774,7 @@ mod unix_tests {
         let fixture = Fixture::new("fingerprint_fields");
         fixture.compile(UNIT_A, "sess001", 10, 100);
         fixture.compile(UNIT_A, "sess002", 10, 200);
+        fixture.link("sess002");
         let planned = fixture.superseded();
         let superseded = fixture.object(UNIT_A, "sess001");
         let still_the_same_file_names = |changed: &SupersededObjects| {

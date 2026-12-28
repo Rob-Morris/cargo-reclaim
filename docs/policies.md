@@ -82,10 +82,12 @@ cargo-reclaim keeps a set when any of these is true:
 - A linked output of the same crate in the same directory names the set. An `.rlib` names its members, and a binary names the objects its debug information lives in.
 - Every object in the set is a hard link to an object that is kept. Keeping such a set uses no disk space.
 
+A crate with no linked output beside its objects has nothing superseded. A link that fails removes the output from that directory after the compile has written a new set, while the earlier program, for example `target/debug/<name>`, still names the earlier set. The sets are released by the next link that succeeds.
+
 Modification times alone do not identify the current set. A compile that reuses every unit links the existing objects, so the newest set can have older timestamps than a superseded one. The third rule covers that case.
 
 Deleting these sets does not make Cargo rebuild anything.
-A binary left where Cargo linked it keeps its debug information. It refers to its own crate's objects, which are kept, and to members of library `.rlib` files, never to a library's loose objects.
+A binary left where Cargo linked it keeps its debug information, which a debugger and a panic backtrace both read for file and line. It refers to its own crate's objects, which are kept, and to members of library `.rlib` files, never to a library's loose objects.
 A copy of an older build that you keep elsewhere can lose its debug information on macOS, where the debug information stays in the object files. After a later build replaces the binary in the target directory, nothing there names the copy's objects, and they become superseded.
 Run `dsymutil` on a binary before you copy it out if you need to debug the copy later.
 
@@ -125,7 +127,7 @@ Planning and validation never create or take a lock.
 
 `superseded_objects` is exempt from the two activity signals above.
 Those signals would preserve the sets for as long as a project is being worked on, which is when they pile up.
-The exemption is safe because the lock excludes Cargo while the files are re-derived and removed, the sets Cargo or a debugger can still use are kept, and no later build step reads the removed ones.
+The exemption is safe because the lock excludes Cargo while the files are re-derived and removed, the sets Cargo, a debugger or a panic backtrace can still use are kept, and no later build step reads the removed ones.
 Every other class keeps the full protection. Incremental caches need both an inactive target and the lock.
 
 Tools that run `rustc` directly, without Cargo, do not take this lock.

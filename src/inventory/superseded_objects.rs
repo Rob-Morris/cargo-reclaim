@@ -2,12 +2,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::cargo_layout::object_directories;
-use crate::error::{ReclaimError, ReclaimResult};
+use crate::error::ReclaimResult;
 use crate::model::{ArtifactClass, PathKind, PathSnapshot, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 use crate::superseded_objects;
 
-use super::foundation::{InventoryOptions, overlaps_configured_skip};
+use super::foundation::{InventoryOptions, inventory_read_error, overlaps_configured_skip};
 use super::profiles::profile_directories;
 
 /// One candidate per directory keeps plans small: a busy crate leaves thousands
@@ -30,7 +30,7 @@ pub(crate) fn superseded_object_groups(
         let directories = match object_directories(&profile) {
             Ok(directories) => directories,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(read_error(&profile, error)),
+            Err(error) => return Err(inventory_read_error(&profile, error)),
         };
         for directory in directories {
             if overlaps_configured_skip(&directory, options) {
@@ -39,7 +39,7 @@ pub(crate) fn superseded_object_groups(
             let superseded = match superseded_objects::inspect(&directory) {
                 Ok(superseded) => superseded,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(read_error(&directory, error)),
+                Err(error) => return Err(inventory_read_error(&directory, error)),
             };
             if superseded.file_names.is_empty() {
                 continue;
@@ -87,11 +87,4 @@ pub(crate) fn append_superseded_object_candidates(
     candidates.retain(|candidate| !grouped_files.contains(candidate.snapshot.path.as_path()));
     candidates.splice(0..0, groups.into_iter().map(|group| group.candidate));
     Ok(())
-}
-
-fn read_error(path: &Path, error: io::Error) -> ReclaimError {
-    ReclaimError::InventoryRead {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    }
 }

@@ -5,10 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::classifier::classify_target_relative_path;
-use crate::error::{ReclaimError, ReclaimResult};
+use crate::error::ReclaimResult;
 use crate::model::ArtifactClass;
 
-use super::foundation::{InventoryOptions, is_configured_skipped};
+use super::foundation::{InventoryOptions, inventory_read_error, is_configured_skipped};
 
 /// Profile directories sit directly under the target root or under a target
 /// triple. The classifier decides which names can be profiles; a triple's name
@@ -47,15 +47,15 @@ pub(super) fn child_directories(
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(read_error(directory, error)),
+        Err(error) => return Err(inventory_read_error(directory, error)),
     };
     let mut children = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| read_error(directory, error))?;
+        let entry = entry.map_err(|error| inventory_read_error(directory, error))?;
         let path = entry.path();
         let is_directory = entry
             .file_type()
-            .map_err(|error| read_error(&path, error))?
+            .map_err(|error| inventory_read_error(&path, error))?
             .is_dir();
         if is_directory && !is_configured_skipped(&path, options) {
             children.push((path, PathBuf::from(entry.file_name())));
@@ -63,11 +63,4 @@ pub(super) fn child_directories(
     }
     children.sort();
     Ok(children)
-}
-
-fn read_error(path: &Path, error: io::Error) -> ReclaimError {
-    ReclaimError::InventoryRead {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    }
 }

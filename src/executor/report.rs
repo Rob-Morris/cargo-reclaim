@@ -1,4 +1,4 @@
-use crate::persistence::PlanId;
+use crate::persistence::{PersistedPlanEntry, PlanId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyReport {
@@ -91,6 +91,21 @@ pub struct ApplyEntryResult {
 }
 
 impl ApplyEntryResult {
+    /// What apply reports for a plan entry.
+    pub(super) fn for_entry(
+        entry: &PersistedPlanEntry,
+        status: ApplyEntryStatus,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            entry.snapshot.path.clone(),
+            entry.action.clone(),
+            status,
+            entry.snapshot.size_bytes,
+            reason,
+        )
+    }
+
     pub(super) fn new(
         path: String,
         planned_action: String,

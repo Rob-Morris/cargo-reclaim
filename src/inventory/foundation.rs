@@ -1,3 +1,4 @@
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::classifier::classify_target_relative_path;
@@ -97,6 +98,22 @@ pub(super) fn target_context_from_evidence(
     }
 
     target_context
+}
+
+/// A failure to read a path during inventory. A path that is gone is told
+/// apart from one that cannot be read: a build removes files while a target
+/// is inventoried.
+pub(super) fn inventory_read_error(path: &Path, error: io::Error) -> ReclaimError {
+    if error.kind() == io::ErrorKind::NotFound {
+        ReclaimError::MissingInventoryPath {
+            path: path.to_path_buf(),
+        }
+    } else {
+        ReclaimError::InventoryRead {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        }
+    }
 }
 
 pub(super) fn is_configured_skipped(path: &Path, options: &InventoryOptions) -> bool {

@@ -37,31 +37,24 @@ pub(super) fn revalidate(entry: &PersistedPlanEntry) -> Result<SupersededObjects
 }
 
 pub(super) fn delete_under_cargo_lock(entry: &PersistedPlanEntry) -> ApplyEntryResult {
-    let result = |status, reason: String| {
-        ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            status,
-            entry.snapshot.size_bytes,
-            reason,
-        )
-    };
     let directory = Path::new(&entry.snapshot.path);
     let Some(profile) = profile_of_object_directory(directory) else {
-        return result(
+        return ApplyEntryResult::for_entry(
+            entry,
             ApplyEntryStatus::SkipStalePlan,
             "skip_stale_plan: path is not a Cargo object directory".to_string(),
         );
     };
     if let Err(reason) = crate::path_safety::require_real_directories(directory) {
-        return result(
+        return ApplyEntryResult::for_entry(
+            entry,
             ApplyEntryStatus::SkipStalePlan,
             format!("skip_stale_plan: {reason}"),
         );
     }
     match CargoCacheLock::acquire(profile) {
         Ok(lock) => delete_locked(entry, directory, &lock),
-        Err(reason) => result(ApplyEntryStatus::SkipLocked, reason),
+        Err(reason) => ApplyEntryResult::for_entry(entry, ApplyEntryStatus::SkipLocked, reason),
     }
 }
 
@@ -72,18 +65,11 @@ fn delete_locked(
     directory: &Path,
     lock: &CargoCacheLock,
 ) -> ApplyEntryResult {
-    let result = |status, reason: String| {
-        ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            status,
-            entry.snapshot.size_bytes,
-            reason,
-        )
-    };
     let superseded = match revalidate(entry) {
         Ok(superseded) => superseded,
-        Err(reason) => return result(ApplyEntryStatus::SkipStalePlan, reason),
+        Err(reason) => {
+            return ApplyEntryResult::for_entry(entry, ApplyEntryStatus::SkipStalePlan, reason);
+        }
     };
     // Removing an object writes the directory.
     let directory_time = DirectoryTime::read(directory);
@@ -97,7 +83,8 @@ fn delete_locked(
     for (removed, name) in superseded.file_names.iter().enumerate() {
         if let Err(error) = fs::remove_file(directory.join(name)) {
             restore_directory_time(removed);
-            return result(
+            return ApplyEntryResult::for_entry(
+                entry,
                 ApplyEntryStatus::DeleteFailed,
                 format!(
                     "delete_failed: removed {removed} of {} superseded objects, then failed on {name}: {error}",
@@ -107,7 +94,8 @@ fn delete_locked(
         }
     }
     restore_directory_time(superseded.file_names.len());
-    let mut deleted = result(
+    let mut deleted = ApplyEntryResult::for_entry(
+        entry,
         ApplyEntryStatus::Deleted,
         format!("deleted {} superseded objects", superseded.file_names.len()),
     );

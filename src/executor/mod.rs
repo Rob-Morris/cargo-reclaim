@@ -117,7 +117,7 @@ fn delete_cache_entry_under_cargo_lock(
 ) -> ApplyEntryResult {
     let path = std::path::Path::new(&entry.snapshot.path);
     if let Err(reason) = crate::path_safety::reject_symlink_ancestors(path) {
-        return skipped(
+        return ApplyEntryResult::for_entry(
             entry,
             ApplyEntryStatus::SkipStalePlan,
             format!("skip_stale_plan: {reason}"),
@@ -127,7 +127,7 @@ fn delete_cache_entry_under_cargo_lock(
         return result;
     }
     let Some(profile) = crate::cargo_layout::incremental_cache_profile(path) else {
-        return skipped(
+        return ApplyEntryResult::for_entry(
             entry,
             ApplyEntryStatus::SkipLocked,
             "no Cargo lock file beside the incremental cache, so a running build cannot be excluded"
@@ -136,7 +136,7 @@ fn delete_cache_entry_under_cargo_lock(
     };
     match cargo_lock::CargoCacheLock::acquire(profile) {
         Ok(lock) => delete_cache_entry_locked(entry, keep_seconds, now, &lock),
-        Err(reason) => skipped(entry, ApplyEntryStatus::SkipLocked, reason),
+        Err(reason) => ApplyEntryResult::for_entry(entry, ApplyEntryStatus::SkipLocked, reason),
     }
 }
 
@@ -156,7 +156,7 @@ fn delete_cache_entry_locked(
             newest.is_some_and(|modified| !is_within_keep_window(modified, window, now))
         });
         if !old_enough {
-            return skipped(
+            return ApplyEntryResult::for_entry(
                 entry,
                 ApplyEntryStatus::SkipStalePlan,
                 "skip_stale_plan: incremental cache is unreadable or has recent descendant writes"
@@ -173,20 +173,6 @@ fn delete_cache_entry_locked(
         parent_time.restore(lock);
     }
     result
-}
-
-fn skipped(
-    entry: &PersistedPlanEntry,
-    status: ApplyEntryStatus,
-    reason: String,
-) -> ApplyEntryResult {
-    ApplyEntryResult::new(
-        entry.snapshot.path.clone(),
-        entry.action.clone(),
-        status,
-        entry.snapshot.size_bytes,
-        reason,
-    )
 }
 
 // The fixtures set directory times, which needs Unix.

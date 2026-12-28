@@ -246,7 +246,6 @@ fn a_directory_that_vanishes_before_saving_is_saved_but_never_deleted() -> Resul
     Ok(())
 }
 
-// The same holds for an entry that is a single file.
 // Only a path that is gone is saved without a fingerprint. Any other failure
 // to read what the plan would delete still stops the save.
 #[test]
@@ -269,6 +268,7 @@ fn a_cache_that_cannot_be_read_when_saving_still_fails_the_save() -> Result<(), 
     Ok(())
 }
 
+// The same holds for an entry that is a single file.
 #[test]
 fn a_file_that_vanishes_before_saving_is_saved_but_never_deleted() -> Result<(), Box<dyn Error>> {
     let temp = Temp::new("vanished_file")?;

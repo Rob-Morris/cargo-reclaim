@@ -1,16 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::classifier::classify_target_relative_path;
-use crate::error::{ReclaimError, ReclaimResult};
+use crate::error::ReclaimResult;
 use crate::model::{ArtifactClass, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 use crate::policy::PolicyKind;
 
-use super::foundation::{InventoryOptions, is_configured_skipped, overlaps_configured_skip};
+use super::foundation::{
+    InventoryOptions, inventory_read_error, is_configured_skipped, overlaps_configured_skip,
+};
 use super::snapshot_target_relative_path;
 
 pub(crate) fn append_fingerprint_group_candidates(
@@ -413,17 +414,4 @@ fn sorted_children(path: &Path) -> ReclaimResult<Vec<PathBuf>> {
 
     children.sort();
     Ok(children)
-}
-
-fn inventory_read_error(path: &Path, error: io::Error) -> ReclaimError {
-    if error.kind() == io::ErrorKind::NotFound {
-        ReclaimError::MissingInventoryPath {
-            path: path.to_path_buf(),
-        }
-    } else {
-        ReclaimError::InventoryRead {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        }
-    }
 }

@@ -8,7 +8,7 @@ use crate::link_tally::LinkTally;
 use crate::model::{ArtifactClass, PathKind, PathSnapshot, TargetEvidence};
 use crate::planner::{PlannerCandidate, TargetContext};
 
-use super::foundation::{InventoryOptions, overlaps_configured_skip};
+use super::foundation::{InventoryOptions, inventory_read_error, overlaps_configured_skip};
 use super::profiles::{child_directories, profile_directories};
 
 /// Measure only incremental caches; do not enumerate dependency artifacts.
@@ -42,7 +42,7 @@ fn cache_candidate(
     evidence: &TargetEvidence,
     context: &TargetContext,
 ) -> ReclaimResult<PlannerCandidate> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| read_error(path, error))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| inventory_read_error(path, error))?;
     let (bytes, newest) = measure_incremental(path)?;
     let snapshot =
         PathSnapshot::with_details(path, bytes, PathKind::Directory, metadata.modified().ok())?;
@@ -60,7 +60,7 @@ fn cache_candidate(
 /// inside it without following it, so such a link is measured as the link, as
 /// the saved fingerprint and the deleted-bytes count also do.
 pub(crate) fn measure_incremental(path: &Path) -> ReclaimResult<(u64, Option<SystemTime>)> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| read_error(path, error))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| inventory_read_error(path, error))?;
     if metadata.file_type().is_symlink() {
         return Err(ReclaimError::InventorySymlinkNotFollowed {
             path: path.to_path_buf(),
@@ -84,25 +84,15 @@ fn measure_cache_path(
         return Ok((metadata.len(), newest));
     }
     let mut total = 0_u64;
-    for entry in fs::read_dir(path).map_err(|error| read_error(path, error))? {
-        let child = entry.map_err(|error| read_error(path, error))?.path();
-        let metadata = fs::symlink_metadata(&child).map_err(|error| read_error(&child, error))?;
+    for entry in fs::read_dir(path).map_err(|error| inventory_read_error(path, error))? {
+        let child = entry
+            .map_err(|error| inventory_read_error(path, error))?
+            .path();
+        let metadata =
+            fs::symlink_metadata(&child).map_err(|error| inventory_read_error(&child, error))?;
         let (bytes, modified) = measure_cache_path(&child, &metadata, links)?;
         total = total.saturating_add(bytes);
         newest = newest.max(modified);
     }
     Ok((total, newest))
-}
-
-fn read_error(path: &Path, error: std::io::Error) -> ReclaimError {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        ReclaimError::MissingInventoryPath {
-            path: path.to_path_buf(),
-        }
-    } else {
-        ReclaimError::InventoryRead {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        }
-    }
 }

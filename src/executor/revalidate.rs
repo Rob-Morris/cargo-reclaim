@@ -20,11 +20,9 @@ pub(super) fn not_planned_for_deletion(entry: &PersistedPlanEntry) -> Option<App
     } else {
         return None;
     };
-    Some(ApplyEntryResult::new(
-        entry.snapshot.path.clone(),
-        entry.action.clone(),
+    Some(ApplyEntryResult::for_entry(
+        entry,
         ApplyEntryStatus::NotPlannedForDeletion,
-        entry.snapshot.size_bytes,
         reason,
     ))
 }
@@ -35,20 +33,12 @@ pub(super) fn revalidate_entry(entry: &PersistedPlanEntry) -> ApplyEntryResult {
     }
 
     match revalidate_entry_snapshot(entry) {
-        Ok(()) => ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
+        Ok(()) => ApplyEntryResult::for_entry(
+            entry,
             ApplyEntryStatus::WouldDelete,
-            entry.snapshot.size_bytes,
             "delete candidate revalidated; no files were deleted",
         ),
-        Err(reason) => ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
-            ApplyEntryStatus::SkipStalePlan,
-            entry.snapshot.size_bytes,
-            reason,
-        ),
+        Err(reason) => ApplyEntryResult::for_entry(entry, ApplyEntryStatus::SkipStalePlan, reason),
     }
 }
 

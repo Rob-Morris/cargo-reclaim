@@ -56,11 +56,9 @@ impl<'a> ApplyActivity<'a> {
             )
         });
         let reason = observed.skip_reason(Path::new(&entry.snapshot.path))?;
-        Some(ApplyEntryResult::new(
-            entry.snapshot.path.clone(),
-            entry.action.clone(),
+        Some(ApplyEntryResult::for_entry(
+            entry,
             ApplyEntryStatus::SkipStalePlan,
-            entry.snapshot.size_bytes,
             format!("skip_stale_plan: {reason}"),
         ))
     }

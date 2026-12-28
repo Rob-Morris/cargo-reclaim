@@ -139,7 +139,7 @@ impl BackgroundCycleRequestContext {
         log_path: PathBuf,
         plan_path: PathBuf,
         now: SystemTime,
-    ) -> BackgroundServiceResult<(BackgroundRunRequest, Option<String>)> {
+    ) -> (BackgroundRunRequest, Option<String>) {
         let mut planner_options = self.planner_options.clone();
         planner_options.whole_target_mode = whole_target_mode;
         planner_options.interrupt_active_build = interrupt_active_build;
@@ -184,7 +184,7 @@ impl BackgroundCycleRequestContext {
             now,
             expires_at: now + Duration::from_secs(60 * 60),
         };
-        Ok((request, pressure_problem))
+        (request, pressure_problem)
     }
 
     /// Evaluate a trigger's limiter to decide whether (and how) it will clean.

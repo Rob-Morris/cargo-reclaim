@@ -10,7 +10,9 @@ use crate::error::{ReclaimError, ReclaimResult};
 use crate::link_tally::LinkTally;
 use crate::model::{PathKind, PathSnapshot};
 
-use super::foundation::{InventoryOptions, is_configured_skipped, normalize_target_relative_child};
+use super::foundation::{
+    InventoryOptions, inventory_read_error, is_configured_skipped, normalize_target_relative_child,
+};
 
 pub fn snapshot_path(
     path: impl AsRef<Path>,
@@ -248,19 +250,6 @@ fn symlink_metadata(path: &Path) -> ReclaimResult<Metadata> {
             inventory_read_error(path, error)
         }
     })
-}
-
-fn inventory_read_error(path: &Path, error: io::Error) -> ReclaimError {
-    if error.kind() == io::ErrorKind::NotFound {
-        ReclaimError::MissingInventoryPath {
-            path: path.to_path_buf(),
-        }
-    } else {
-        ReclaimError::InventoryRead {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        }
-    }
 }
 
 type SharedWalk = Arc<Mutex<Walk>>;

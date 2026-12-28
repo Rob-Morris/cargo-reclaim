@@ -232,7 +232,7 @@ fn run_schedule_cycle(
         log_path,
         plan_path,
         now,
-    )?;
+    );
     runner.run_cycle(request)?;
 
     let problems: Vec<String> = [unmeasured_problem, pressure_problem]

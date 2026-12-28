@@ -1535,3 +1535,60 @@ impl Drop for TestTemp {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
+
+// `cargo llvm-cov` builds into `target/llvm-cov-target`, a target inside a
+// target. The outer target reads it as a profile and the scan finds it as a
+// target, so each of its paths was planned twice and counted twice towards a
+// reclaim budget, while apply can delete it once.
+#[test]
+fn a_target_nested_in_another_is_planned_once() -> Result<(), Box<dyn Error>> {
+    for policy in [PolicyKind::Conservative, PolicyKind::Balanced] {
+        let temp = TestTemp::new("integration_nested_target")?;
+        write_manifest(temp.path())?;
+        let outer = temp.path().join("target");
+        let nested = outer.join("llvm-cov-target");
+        for target in [&outer, &nested] {
+            fs::create_dir_all(target.join("debug/incremental/session"))?;
+            fs::create_dir_all(target.join("debug/deps"))?;
+            fs::write(target.join(".rustc_info.json"), "{}")?;
+            fs::write(target.join("debug/incremental/session/cache"), b"cache")?;
+            fs::write(target.join("debug/deps/sample-0123456789abcdef.d"), b"dep")?;
+            common::leave_cargo_lock(&target.join("debug"))?;
+        }
+
+        let plan = build_plan_from_roots(
+            [temp.path()],
+            policy,
+            &ScannerOptions::default(),
+            &InventoryOptions::default(),
+        )?;
+
+        let mut planned = plan
+            .entries
+            .iter()
+            .map(|entry| (entry.snapshot.path.clone(), entry.artifact_class))
+            .collect::<Vec<_>>();
+        let entry_count = planned.len();
+        planned.sort_by(|left, right| left.0.cmp(&right.0));
+        planned.dedup();
+        assert_eq!(planned.len(), entry_count, "{policy:?}: {planned:?}");
+        let caches = plan
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.artifact_class == ArtifactClass::Incremental
+                    && entry.action == PlanAction::Delete
+            })
+            .map(|entry| entry.snapshot.path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            caches,
+            [
+                outer.join("debug/incremental"),
+                nested.join("debug/incremental")
+            ],
+            "{policy:?}"
+        );
+    }
+    Ok(())
+}

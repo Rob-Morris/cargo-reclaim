@@ -271,7 +271,7 @@ fn build_plan_from_scan_items_with_active_observation_impl(
         now,
     } = request;
     let mut seen_target_roots = HashSet::new();
-    let mut candidates = Vec::new();
+    let mut targets = Vec::new();
     let mut skipped_paths = Vec::new();
     let scanner_skipped_paths = &scanner_options.skipped_paths;
 
@@ -341,7 +341,7 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                 planner_options,
                 now,
             );
-            candidates.extend(target_candidates);
+            targets.push((target_candidate.path, target_candidates));
             continue;
         }
 
@@ -406,7 +406,7 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                 planner_options,
                 now,
             );
-            candidates.extend(target_candidates);
+            targets.push((target_candidate.path, target_candidates));
         } else {
             let Some(snapshot) = or_skip_target(
                 snapshot_path(&target_candidate.path, &inventory_options),
@@ -427,14 +427,14 @@ fn build_plan_from_scan_items_with_active_observation_impl(
                 planner_options,
                 now,
             );
-            candidates.extend(whole_target);
+            targets.push((target_candidate.path, whole_target.into()));
         }
     }
 
     let plan = build_plan_with_active_observation(
         input,
         policy,
-        candidates,
+        without_paths_of_nested_targets(targets),
         planner_options,
         active_observation,
         now,
@@ -444,6 +444,43 @@ fn build_plan_from_scan_items_with_active_observation_impl(
         plan.entries,
         skipped_paths,
     ))
+}
+
+/// A target can sit inside another: `cargo llvm-cov` builds into
+/// `target/llvm-cov-target`. The scan finds it as a target, and the outer
+/// target's inventory reads the same directory as one of its profiles, so its
+/// paths are listed twice. Apply can delete a path once, and a reclaim budget
+/// must not count it twice, so the outer target's copy is dropped and the
+/// nested target, which was inventoried from its own root, keeps the path.
+fn without_paths_of_nested_targets(
+    targets: Vec<(PathBuf, Vec<PlannerCandidate>)>,
+) -> Vec<PlannerCandidate> {
+    let roots = targets
+        .iter()
+        .map(|(root, _)| comparable(root))
+        .collect::<Vec<_>>();
+    let nested_paths = roots
+        .iter()
+        .map(|outer| {
+            targets
+                .iter()
+                .zip(&roots)
+                .filter(|(_, root)| *root != outer && root.starts_with(outer))
+                .flat_map(|((_, candidates), _)| candidates)
+                .map(|candidate| comparable(&candidate.snapshot.path))
+                .collect::<HashSet<_>>()
+        })
+        .collect::<Vec<_>>();
+    targets
+        .into_iter()
+        .zip(nested_paths)
+        .flat_map(|((_, candidates), nested_paths)| {
+            candidates.into_iter().filter(move |candidate| {
+                nested_paths.is_empty()
+                    || !nested_paths.contains(&comparable(&candidate.snapshot.path))
+            })
+        })
+        .collect()
 }
 
 /// One target that cannot be read must not stop the plan for every other

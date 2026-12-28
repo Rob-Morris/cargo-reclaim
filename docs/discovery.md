@@ -13,6 +13,7 @@ cargo-reclaim finds Cargo target directories under each root. It reports their m
 - Finds shared target directories outside the project tree, including a target on another disk.
 - Excludes `target/` directories that match only by name. Pass `--allow-name-only-targets` to include them as confirmation-only.
 - Reports `build.build-dir = "{workspace-root}/{workspace-path-hash}"` as unsupported. The template is never used as a write target.
+- Plans a target that sits inside another, such as the `target/llvm-cov-target` of `cargo llvm-cov`, once, as its own target.
 
 Pass `--ignore <path>` to report a path as ignored. Pass `--skip <path>` to prune a path and its descendants from the scan.
 A skipped path inside a directory that would be deleted whole, such as an incremental cache, keeps that whole directory out of the plan.

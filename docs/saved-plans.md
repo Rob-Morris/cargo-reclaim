@@ -43,6 +43,7 @@ A build between planning and apply adds a set, so the entry becomes stale and th
 Entries for `incremental`, `stale_incremental`, and `superseded_objects` are deleted while apply holds Cargo's profile lock.
 An entry whose profile is busy, or has no Cargo lock file, has the status `skip_locked`.
 Apply also refuses a `build_scripts` entry whose directory holds build units of Cargo's unit layout.
+It refuses every `build_units` and `tmp` entry, including one selected with `edit-plan` and one in a plan saved by a version that deleted `tmp`. Only whole-target deletion removes them.
 
 ## Review and edit a plan
 
@@ -85,6 +86,6 @@ instead of one entry per file. Each `active_skips` entry holds:
 | `reasons`     | The distinct active-build signals that fired.                  |
 
 `totals` still counts every entry the planner produced.
-Plans you save with `--save-plan` keep every entry, so `edit-plan` can select any entry the planner protected.
+Plans you save with `--save-plan` keep every entry, so `edit-plan` can select an entry the planner protected. Apply still refuses `build_units` and `tmp` entries, and rechecks every other selected entry.
 
 Background audit plans live in `<state_dir>/plans/`. See [Scheduler](scheduler.md#state-retention) for retention.

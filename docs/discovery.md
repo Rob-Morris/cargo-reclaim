@@ -26,7 +26,7 @@ A partial cleanup removes stale artifacts and keeps the active build path. The `
 - Stale rustc incremental cache sessions and older compile-unit variants.
 - Stale hashed files under `target/*/deps` when older hash variants can be told apart from the newest family member.
 - Direct old deps outputs. These trim only when `--keep-recent-writes` or `recent_write_keep_window` is set.
-- Fingerprints, build-script caches, temporary files, dep-info files, and object metadata.
+- Fingerprints, build-script caches, dep-info files, and object metadata.
 - Object sets left by earlier incremental compilations. The `conservative` policy trims these too. See [Superseded object sets](policies.md#superseded-object-sets).
 
 The planner preserves these outputs unless whole-target cleanup is requested:

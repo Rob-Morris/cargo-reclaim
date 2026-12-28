@@ -96,6 +96,15 @@ fn revalidate_entry_snapshot(entry: &PersistedPlanEntry) -> Result<(), String> {
             "skip_stale_plan: directory holds compiled outputs in Cargo's unit layout".to_string(),
         );
     }
+    // No policy plans `tmp`: a test that is already built writes there. A plan
+    // saved by a version that planned it, or edited to select the preserved
+    // entry, must not remove it. Whole-target deletion is a different class.
+    if entry.artifact_class == "tmp" {
+        return Err(
+            "skip_stale_plan: temporary directories are left to the tests and tools that own them"
+                .to_string(),
+        );
+    }
     if matches!(
         entry.artifact_class.as_str(),
         "incremental" | "stale_incremental"

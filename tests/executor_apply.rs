@@ -257,6 +257,35 @@ fn apply_execution_skips_stale_paths_without_deleting() -> Result<(), Box<dyn Er
     Ok(())
 }
 
+// A test that is already built writes to `tmp`, so no policy plans it. A plan
+// saved by a version that did, or edited to select the preserved entry, must
+// not delete it either.
+#[test]
+fn apply_refuses_a_temporary_directory_entry_however_it_was_selected() -> Result<(), Box<dyn Error>>
+{
+    let temp = TestTemp::new("apply_refuses_tmp")?;
+    for directory in ["target/tmp", "target/sqlx-tmp", "target/debug/tmp"] {
+        let file = temp.path.join(directory).join("scratch");
+        fs::create_dir_all(file.parent().expect("file parent"))?;
+        fs::write(&file, b"abc")?;
+        let document = persisted_plan_for_class(&file, 3, ArtifactClass::Tmp)?;
+        let now = UNIX_EPOCH + Duration::from_secs(1_100);
+
+        let validation = validate_persisted_plan_for_apply(&document, now)?;
+        let report = execute_persisted_plan_apply(&document, now)?;
+
+        assert_eq!(validation.totals.would_delete_count, 0, "{directory}");
+        assert_eq!(
+            report.entries[0].status,
+            ApplyEntryStatus::SkipStalePlan,
+            "{directory}: {:?}",
+            report.entries[0]
+        );
+        assert!(file.is_file(), "{directory}");
+    }
+    Ok(())
+}
+
 #[test]
 fn apply_execution_skips_entries_requiring_confirmation() -> Result<(), Box<dyn Error>> {
     let temp = TestTemp::new("apply_execute_confirmation")?;
@@ -387,7 +416,7 @@ fn apply_honors_relative_exclusions_during_recent_write_revalidation() -> Result
     ] {
         fs::File::open(path)?.set_modified(old)?;
     }
-    let mut document = persisted_plan_for_class(&file, 3, ArtifactClass::Tmp)?;
+    let mut document = persisted_plan_for_class(&file, 3, ArtifactClass::FinalRlib)?;
     document.body.plan.input.roots = vec![temp.path.to_string_lossy().into_owned()];
     document.body.invocation.scanner_options.skipped_paths =
         vec![skipped.to_string_lossy().into_owned()];
@@ -448,12 +477,12 @@ fn apply_requires_real_paths_when_a_parent_is_already_symlinked() -> Result<(), 
     fs::write(&file, b"abc")?;
     let now = UNIX_EPOCH + Duration::from_secs(1_100);
 
-    let aliased_plan = persisted_plan_for_class(&file, 3, ArtifactClass::Tmp)?;
+    let aliased_plan = persisted_plan_for_class(&file, 3, ArtifactClass::Timings)?;
     let report = execute_persisted_plan_apply(&aliased_plan, now)?;
     assert_eq!(report.totals.stale_skip_count, 1);
     assert!(file.exists());
 
-    let real_plan = persisted_plan_for_class(file.canonicalize()?, 3, ArtifactClass::Tmp)?;
+    let real_plan = persisted_plan_for_class(file.canonicalize()?, 3, ArtifactClass::Timings)?;
     let report = execute_persisted_plan_apply(&real_plan, now)?;
     assert_eq!(report.totals.applied_count, 1);
     assert!(!file.exists());

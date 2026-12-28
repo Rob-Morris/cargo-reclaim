@@ -133,18 +133,18 @@ fn a_cache_candidate_is_sized_by_what_deleting_it_frees() -> Result<(), Box<dyn 
 #[test]
 fn deleting_one_link_of_a_file_reports_no_bytes_freed() -> Result<(), Box<dyn Error>> {
     let temp = Temp::new("one_link")?;
-    let tmp = temp.0.join("target/debug/tmp");
-    fs::create_dir_all(&tmp)?;
-    let file = tmp.join("scratch.bin");
+    let timings = temp.0.join("target/cargo-timings");
+    fs::create_dir_all(&timings)?;
+    let file = timings.join("report.bin");
     fs::write(&file, vec![b'x'; 100])?;
     fs::hard_link(&file, temp.0.join("kept-elsewhere"))?;
     let modified = fs::metadata(&file)?.modified().ok();
     let entry = PlanEntry::new(
         PathSnapshot::with_details(&file, 100, PathKind::File, modified)?,
-        ArtifactClass::Tmp,
+        ArtifactClass::Timings,
         TargetEvidence::project_context("Cargo.toml")?,
         PlanAction::Delete,
-        "temporary output",
+        "timing report",
         false,
     )?;
     let plan = Plan::new(PlanInput::from_root(&temp.0)?, vec![entry]);
